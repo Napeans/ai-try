@@ -295,51 +295,73 @@ app.post('/api/documents/upload', (req, res, next) => {
 app.post('/api/chat', async (req, res) => {
   const question = String(req.body?.message || '').trim();
   if (!question || question.length > 2000) return res.status(400).json({ error: 'Enter a question (up to 2,000 characters).' });
+
+  let documentSources = [];
+  let sqlStatement = null;
+  let rows = [];
+  let sqlError = '';
+
+  try {
+    const collection = await chroma.getCollection({ name: chromaCollectionName, embeddingFunction: new DefaultEmbeddingFunction() });
+    const matches = await collection.query({ queryTexts: [question], nResults: 8 });
+    const docs = matches.documents?.[0] || [];
+    const metadatas = matches.metadatas?.[0] || [];
+    documentSources = docs.map((text, index) => ({ filename: metadatas[index]?.filename || 'uploaded document', text: String(text || '').trim() })).filter(source => source.text);
+  } catch (err) {
+    if (!/not found|does not exist|404/i.test(err.message || '')) console.warn('Document search unavailable:', err.message);
+  }
+
+  const wantsDatabase = /\b(database|sql|table|records?|rows?|MES|HMI|count|latest results)\b/i.test(question);
+  if (!documentSources.length || wantsDatabase) {
   try {
     const db = await pool();
     const schema = await getSchema(db);
-    if (!schema.length) return res.status(400).json({ error: 'No tables were found in this database.' });
-
-    let statement = makeDateCountQuery(question, schema);
-    let result;
-    if (statement) {
-      statement = validateReadOnlyQuery(statement);
-      result = await db.request().query(statement);
-    } else {
-      const relevantSchema = await getRelevantSchema(question, schema);
-      const schemaText = relevantSchema.map(c => `[${c.TABLE_SCHEMA}].[${c.TABLE_NAME}].[${c.COLUMN_NAME}] (${c.DATA_TYPE})`).join('\n');
-      let queryError = '';
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const sqlPrompt = `You answer the user's database question by writing exactly one SQL Server SELECT query. Return only JSON with a string property sql. The value must start with SELECT, with no Markdown or explanation. Use only these available columns. Use the user's meaning to select the right fields and filters; do not require the user to name tables. Never modify data. Use TOP (100), maximum 500 rows. Do not use comments or semicolons. For date-wise counts, group by CONVERT(date, the date/logdate column), return date and COUNT_BIG(*), ordered by date. If the schema cannot answer the request, return {"sql":""}.\nQUESTION: ${question}\nAVAILABLE SCHEMA:\n${schemaText}${queryError ? `\nPREVIOUS QUERY ERROR: ${queryError}\nRevise the query to fix this error.` : ''}`;
-        const generated = await askOllama(sqlPrompt, { type: 'object', properties: { sql: { type: 'string' } }, required: ['sql'] });
-        statement = extractSql(generated);
-        if (!statement) {
-          queryError = 'No SQL SELECT query was returned.';
-          continue;
-        }
-        try {
-          statement = validateReadOnlyQuery(statement);
-          result = await db.request().query(statement);
-          break;
-        } catch (err) {
-          queryError = err.message;
-          if (attempt === 1) throw err;
+    if (schema.length) {
+      sqlStatement = makeDateCountQuery(question, schema);
+      if (sqlStatement) {
+        sqlStatement = validateReadOnlyQuery(sqlStatement);
+        const result = await db.request().query(sqlStatement);
+        rows = result.recordset;
+      } else {
+        const relevantSchema = await getRelevantSchema(question, schema);
+        const schemaText = relevantSchema.map(c => `[${c.TABLE_SCHEMA}].[${c.TABLE_NAME}].[${c.COLUMN_NAME}] (${c.DATA_TYPE})`).join('\n');
+        let queryError = '';
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const sqlPrompt = `You answer the user's database question by writing exactly one SQL Server SELECT query. Return only JSON with a string property sql. The value must start with SELECT, with no Markdown or explanation. Use only these available columns. Use the user's meaning to select the right fields and filters; do not require the user to name tables. Never modify data. Use TOP (100), maximum 500 rows. Do not use comments or semicolons. For date-wise counts, group by CONVERT(date, the date/logdate column), return date and COUNT_BIG(*), ordered by date. If the schema cannot answer the request, return {"sql":""}.\nQUESTION: ${question}\nAVAILABLE SCHEMA:\n${schemaText}${queryError ? `\nPREVIOUS QUERY ERROR: ${queryError}\nRevise the query to fix this error.` : ''}`;
+          const generated = await askOllama(sqlPrompt, { type: 'object', properties: { sql: { type: 'string' } }, required: ['sql'] });
+          const candidate = extractSql(generated);
+          if (!candidate) break;
+          try {
+            sqlStatement = validateReadOnlyQuery(candidate);
+            const result = await db.request().query(sqlStatement);
+            rows = result.recordset;
+            break;
+          } catch (err) {
+            queryError = err.message;
+            sqlStatement = null;
+            if (attempt === 1) throw err;
+          }
         }
       }
-      if (!statement || !result) return res.json({ answer: 'I could not map that question to the available database tables and columns. Try describing the information, date range, or grouping you want.', rows: [], sql: null });
-    }
-    const rows = result.recordset;
-    const summaryPrompt = `Explain these SQL results in concise, user-friendly language. Answer the user's question directly, mention when there are no matching rows, and do not invent facts.\nQUESTION: ${question}\nROWS (${rows.length} shown):\n${JSON.stringify(rows.slice(0, 100))}`;
-    const answer = await askOllama(summaryPrompt);
-    res.json({ answer: answer.trim() || `Found ${rows.length} matching rows.`, rows: rows.slice(0, 100), sql: statement });
+    } else sqlError = 'No tables were found in the database.';
   } catch (err) {
-    console.error('Chat request failed:', err.message);
-    const message = err.name === 'AbortError' || err.name === 'TimeoutError'
-      ? 'Ollama took too long to respond. Check that it is running and try again.'
-      : err.code === 'ECONNREFUSED' || err.code === 'ETIMEOUT'
-        ? 'Could not connect to SQL Server. Check the server and database settings in .env.'
-        : err.message || 'Request failed.';
-    res.status(500).json({ error: message });
+    sqlError = err.name === 'AbortError' || err.name === 'TimeoutError' ? 'Ollama took too long to respond.' : err.code === 'ECONNREFUSED' || err.code === 'ETIMEOUT' ? 'Could not connect to SQL Server.' : err.message || 'Database lookup failed.';
+    console.warn('SQL lookup unavailable:', sqlError);
+  }
+  }
+
+  if (!documentSources.length && !sqlStatement) {
+    return res.status(sqlError ? 500 : 200).json({ answer: sqlError ? `${sqlError} No matching uploaded document content was found either.` : 'I could not find relevant information in the uploaded documents or database.', rows: [], sql: null });
+  }
+
+  try {
+    const documentText = documentSources.map((source, index) => `[Document ${index + 1}: ${source.filename}]\n${source.text}`).join('\n\n');
+    const summaryPrompt = `Answer the user using the uploaded document excerpts as the primary source. Use database rows only when the question explicitly asks for database, SQL, table, or record information. Treat the provided sources as the only factual sources; do not invent details. If the excerpts do not contain the answer, say so clearly. Cite the source filename when using document information.\nQUESTION: ${question}\nUPLOADED DOCUMENT EXCERPTS:\n${documentText || '(No relevant excerpts found.)'}\nDATABASE ROWS (${rows.length}):\n${JSON.stringify(rows.slice(0, 100))}`;
+    const answer = await askOllama(summaryPrompt);
+    res.json({ answer: answer.trim() || 'I could not form an answer from the available sources.', rows: rows.slice(0, 100), sql: sqlStatement });
+  } catch (err) {
+    console.error('Chat response failed:', err.message);
+    res.status(500).json({ error: err.message || 'Could not generate an answer.' });
   }
 });
 
