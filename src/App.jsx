@@ -202,7 +202,7 @@ export default function App() {
   return <main className="app">
     <header className="top">
       <div className="brand"><div className="logo" aria-hidden="true">⌕</div><div><h1>Database Chat</h1><div className="sub">Ask questions about your HMI MES data</div></div></div>
-      <div className="status"><span className={`dot ${health.state === 'ok' ? 'ok' : ''}`} /><span>{health.state === 'checking' ? 'Checking connections…' : health.state === 'ok' ? `Connected · ${health.model}` : 'Database connection unavailable'}</span></div>
+      {/* <div className="status"><span className={`dot ${health.state === 'ok' ? 'ok' : ''}`} /><span>{health.state === 'checking' ? 'Checking connections…' : health.state === 'ok' ? `Connected · ${health.model}` : 'Database connection unavailable'}</span></div> */}
       <nav className="main-nav" aria-label="Main navigation">
         <button className={page === 'chat' ? 'active' : ''} onClick={() => setPage('chat')}>Chat</button>
         <button className={page === 'upload' ? 'active' : ''} onClick={() => setPage('upload')}>Upload documents</button>
