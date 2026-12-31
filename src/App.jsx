@@ -23,6 +23,8 @@ export default function App() {
   const [messages, setMessages] = useState([]);
   const [question, setQuestion] = useState('');
   const [busy, setBusy] = useState(false);
+  const [chatPhase, setChatPhase] = useState('documents');
+  const chatProgressRef = useRef(null);
   const [health, setHealth] = useState({ state: 'checking', model: '' });
   const [vectorHealth, setVectorHealth] = useState({ state: 'checking', collection: '' });
   const [page, setPage] = useState('chat');
@@ -55,9 +57,17 @@ export default function App() {
     setMessages(current => [...current, { kind: 'user', text: message }]);
     setQuestion('');
     setBusy(true);
+    const jobId = crypto.randomUUID();
+    setChatPhase('documents');
+    chatProgressRef.current = setInterval(async () => {
+      try {
+        const response = await fetch('/api/chat/progress/' + jobId);
+        if (response.ok) setChatPhase((await response.json()).phase);
+      } catch {}
+    }, 450);
     try {
       const response = await fetch('/api/chat', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message })
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message, jobId })
       });
       const data = await response.json().catch(() => ({
         error: `The chat server returned an unreadable response (HTTP ${response.status}). Please retry.`
@@ -69,6 +79,8 @@ export default function App() {
     } catch {
       setMessages(current => [...current, { kind: 'bot', error: true, text: 'Could not reach the chat server. Make sure the app is running and try again.' }]);
     } finally {
+      if (chatProgressRef.current) clearInterval(chatProgressRef.current);
+      chatProgressRef.current = null;
       setBusy(false);
       inputRef.current?.focus();
       checkHealth();
@@ -89,7 +101,17 @@ export default function App() {
     <section className="messages" ref={listRef} aria-live="polite">
       {!hasMessages && <div className="welcome"><div className="big" aria-hidden="true">◉</div><h2>What would you like to know?</h2><p>Ask a question in plain language. I’ll look up the matching records and explain what I find.</p><div className="examples">{examples.map(example => <button className="chip" key={example} onClick={() => { setQuestion(example); inputRef.current?.focus(); }}>{example}</button>)}</div></div>}
       {messages.map((item, index) => <Message item={item} key={index} />)}
-      {busy && <div className="msg bot typing">Looking up your data…</div>}
+      {busy && <div className="msg bot chat-progress" role="status" aria-live="polite">
+        <span className="chat-spinner" aria-hidden="true" />
+        <div>
+          <strong>{chatPhase === 'documents' ? 'Searching uploaded documents' : chatPhase === 'database' ? 'Checking the database' : chatPhase === 'generating' ? 'Preparing your answer' : 'Working…'}</strong>
+          <div className="chat-progress-steps">
+            <span className={chatPhase === 'documents' ? 'active' : 'done'}>Documents</span>
+            <span className={chatPhase === 'database' ? 'active' : ['generating', 'complete'].includes(chatPhase) ? 'done' : ''}>Database</span>
+            <span className={chatPhase === 'generating' ? 'active' : chatPhase === 'complete' ? 'done' : ''}>Answer</span>
+          </div>
+        </div>
+      </div>}
     </section>
     <form className="composer" onSubmit={submit}>
       <input ref={inputRef} value={question} onChange={event => setQuestion(event.target.value)} autoComplete="off" placeholder="Ask a question about your data…" maxLength={2000} aria-label="Question" />

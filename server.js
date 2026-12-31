@@ -23,6 +23,7 @@ const documentUpload = multer({
 });
 const documentExtensions = new Set(['.pdf', '.docx', '.txt', '.md']);
 const uploadJobs = new Map();
+const chatJobs = new Map();
 
 function splitIntoChunks(value, maxLength = 1200, overlap = 160) {
   const text = String(value).replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').trim();
@@ -322,9 +323,17 @@ app.post('/api/documents/upload', (req, res, next) => {
   }
 });
 
+app.get('/api/chat/progress/:id', (req, res) => {
+  const job = chatJobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Chat progress not found.' });
+  res.json({ phase: job.phase });
+});
 app.post('/api/chat', async (req, res) => {
   const question = String(req.body?.message || '').trim();
   if (!question || question.length > 2000) return res.status(400).json({ error: 'Enter a question (up to 2,000 characters).' });
+  const jobId = String(req.body?.jobId || '');
+  const chatJob = { phase: 'documents' };
+  if (jobId) chatJobs.set(jobId, chatJob);
 
   let documentSources = [];
   let sqlStatement = null;
@@ -341,6 +350,7 @@ app.post('/api/chat', async (req, res) => {
     if (!/not found|does not exist|404/i.test(err.message || '')) console.warn('Document search unavailable:', err.message);
   }
 
+  chatJob.phase = 'database';
   const wantsDatabase = /\b(database|sql|table|records?|rows?|MES|HMI|count|latest results)\b/i.test(question);
   if (!documentSources.length || wantsDatabase) {
   try {
@@ -380,7 +390,10 @@ app.post('/api/chat', async (req, res) => {
   }
   }
 
+  chatJob.phase = 'generating';
   if (!documentSources.length && !sqlStatement) {
+    chatJob.phase = 'complete';
+    setTimeout(() => chatJobs.delete(jobId), 60000).unref();
     return res.status(sqlError ? 500 : 200).json({ answer: sqlError ? `${sqlError} No matching uploaded document content was found either.` : 'I could not find relevant information in the uploaded documents or database.', rows: [], sql: null });
   }
 
@@ -388,8 +401,12 @@ app.post('/api/chat', async (req, res) => {
     const documentText = documentSources.map((source, index) => `[Document ${index + 1}: ${source.filename}]\n${source.text}`).join('\n\n');
     const summaryPrompt = `Answer the user using the uploaded document excerpts as the primary source. Use database rows only when the question explicitly asks for database, SQL, table, or record information. Treat the provided sources as the only factual sources; do not invent details. If the excerpts do not contain the answer, say so clearly. Cite the source filename when using document information.\nQUESTION: ${question}\nUPLOADED DOCUMENT EXCERPTS:\n${documentText || '(No relevant excerpts found.)'}\nDATABASE ROWS (${rows.length}):\n${JSON.stringify(rows.slice(0, 100))}`;
     const answer = await askOllama(summaryPrompt);
+    chatJob.phase = 'complete';
+    setTimeout(() => chatJobs.delete(jobId), 60000).unref();
     res.json({ answer: answer.trim() || 'I could not form an answer from the available sources.', rows: rows.slice(0, 100), sql: sqlStatement });
   } catch (err) {
+    chatJob.phase = 'failed';
+    setTimeout(() => chatJobs.delete(jobId), 60000).unref();
     console.error('Chat response failed:', err.message);
     res.status(500).json({ error: err.message || 'Could not generate an answer.' });
   }
