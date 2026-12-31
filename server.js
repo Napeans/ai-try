@@ -1,4 +1,4 @@
-﻿require('dotenv').config();
+require('dotenv').config();
 const express = require('express');
 const sql = require('mssql');
 const fs = require('node:fs');
@@ -6,7 +6,8 @@ const path = require('node:path');
 
 const app = express();
 app.use(express.json({ limit: '32kb' }));
-app.use(express.static('public'));
+const clientDist = path.join(__dirname, 'dist');
+app.use(express.static(clientDist));
 
 const ollamaUrl = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
 const model = process.env.OLLAMA_MODEL || 'llama3.2:1b';
@@ -18,7 +19,7 @@ function getDbConfig() {
   const setting = (key, fallback) => fileEnv[key] ?? process.env[key] ?? fallback;
   return {
     server: setting('DB_SERVER', 'NAPEANS'),
-    database: setting('DB_NAME', 'HMI_MES_RESULT'),
+    database: setting('DB_NAME', 'universities'),
     user: setting('DB_USER', 'sa'),
     password: setting('DB_PASSWORD', ''),
     options: {
@@ -224,6 +225,10 @@ app.post('/api/chat', async (req, res) => {
 });
 
 const port = Number(process.env.PORT || 3000);
+app.get('*', (req, res, next) => {
+  if (req.path.startsWith('/api/')) return next();
+  res.sendFile(path.join(clientDist, 'index.html'), err => { if (err) next(); });
+});
 app.listen(port, () => console.log(`Ollama SQL Chat is running at http://localhost:${port}`));
 
 
