@@ -22,6 +22,7 @@ const documentUpload = multer({
   limits: { fileSize: 10 * 1024 * 1024, files: 10 }
 });
 const documentExtensions = new Set(['.pdf', '.docx', '.txt', '.md']);
+const uploadJobs = new Map();
 
 function splitIntoChunks(value, maxLength = 1200, overlap = 160) {
   const text = String(value).replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').trim();
@@ -222,6 +223,11 @@ app.get('/api/vectors/health', async (_req, res) => {
   }
 });
 
+app.get('/api/documents/upload-progress/:id', (req, res) => {
+  const job = uploadJobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Upload progress not found.' });
+  res.json({ phase: job.phase, completed: job.completed, total: job.total });
+});
 app.post('/api/documents/upload', (req, res, next) => {
   documentUpload.array('files', 10)(req, res, err => {
     if (!err) return next();
@@ -233,6 +239,11 @@ app.post('/api/documents/upload', (req, res, next) => {
     res.status(400).json({ error: message });
   });
 }, async (req, res) => {
+  const jobId = String(req.get('x-upload-id') || '');
+  const job = { phase: 'extracting', completed: 0, total: 0, cancelled: false };
+  if (jobId) uploadJobs.set(jobId, job);
+  res.on('close', () => { if (!res.writableEnded) job.cancelled = true; });
+
   const files = req.files || [];
   if (!files.length) return res.status(400).json({ error: 'Choose at least one document to upload.' });
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,61}[a-zA-Z0-9]$/.test(chromaCollectionName)) {
@@ -253,6 +264,8 @@ app.post('/api/documents/upload', (req, res, next) => {
     }
 
     const totalChunks = prepared.reduce((total, file) => total + file.chunks.length, 0);
+    job.phase = 'indexing';
+    job.total = totalChunks;
 
 
     const ids = [];
@@ -271,15 +284,30 @@ app.post('/api/documents/upload', (req, res, next) => {
       name: chromaCollectionName,
       embeddingFunction: new DefaultEmbeddingFunction()
     });
-    const batchSize = 500;
+    const batchSize = 100;
     for (let start = 0; start < totalChunks; start += batchSize) {
+      if (job.cancelled) {
+        await collection.delete({ ids });
+        job.phase = 'cancelled';
+        setTimeout(() => uploadJobs.delete(jobId), 60000).unref();
+        return;
+      }
       const end = Math.min(start + batchSize, totalChunks);
       await collection.add({
         ids: ids.slice(start, end),
         documents: documents.slice(start, end),
         metadatas: metadatas.slice(start, end)
       });
+      job.completed = end;
     }
+    if (job.cancelled) {
+      await collection.delete({ ids });
+      job.phase = 'cancelled';
+      setTimeout(() => uploadJobs.delete(jobId), 60000).unref();
+      return;
+    }
+    job.phase = 'complete';
+    setTimeout(() => uploadJobs.delete(jobId), 60000).unref();
     res.json({
       ok: true,
       collection: chromaCollectionName,
@@ -287,6 +315,8 @@ app.post('/api/documents/upload', (req, res, next) => {
       chunksAdded: totalChunks
     });
   } catch (err) {
+    job.phase = 'failed';
+    setTimeout(() => uploadJobs.delete(jobId), 60000).unref();
     console.error('Document upload failed:', err.message);
     res.status(500).json({ error: err.message || 'Could not save documents to Chroma.' });
   }
