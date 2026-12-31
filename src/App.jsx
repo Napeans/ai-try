@@ -50,7 +50,9 @@ export default function App() {
       const response = await fetch('/api/chat', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message })
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({
+        error: `The chat server returned an unreadable response (HTTP ${response.status}). Please retry.`
+      }));
       setMessages(current => [...current, {
         kind: 'bot', text: data.answer || data.error || 'No response received.',
         error: !response.ok || Boolean(data.error), sql: data.sql, rows: data.rows

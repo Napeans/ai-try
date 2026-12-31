@@ -15,7 +15,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. Vite serves the React app and proxies `/api` requests to the Express API on port 3000.
+Open `http://localhost:5173`. Vite serves the React app and proxies `/api` requests to the Express API on port 3000. The API stays running while you edit the frontend; restart the dev command after changing `server.js`.
 
 ## Build and run
 
