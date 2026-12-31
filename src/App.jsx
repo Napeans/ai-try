@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import UploadPage from './UploadPage.jsx';
 
 const examples = ['Show the latest results', 'How many records are there?', "Summarize today's data"];
 
@@ -23,6 +24,8 @@ export default function App() {
   const [question, setQuestion] = useState('');
   const [busy, setBusy] = useState(false);
   const [health, setHealth] = useState({ state: 'checking', model: '' });
+  const [vectorHealth, setVectorHealth] = useState({ state: 'checking', collection: '' });
+  const [page, setPage] = useState('chat');
   const inputRef = useRef(null);
   const listRef = useRef(null);
 
@@ -37,6 +40,12 @@ export default function App() {
   }, []);
 
   useEffect(() => { checkHealth(); }, [checkHealth]);
+  useEffect(() => {
+    fetch('/api/vectors/health')
+      .then(response => response.json())
+      .then(data => setVectorHealth({ state: data.ok ? 'ok' : 'offline', collection: data.collection || '', error: data.error }))
+      .catch(() => setVectorHealth({ state: 'offline', collection: '' }));
+  }, []);
   useEffect(() => { if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight; }, [messages, busy]);
 
   async function submit(event) {
@@ -71,7 +80,12 @@ export default function App() {
     <header className="top">
       <div className="brand"><div className="logo" aria-hidden="true">⌕</div><div><h1>Database Chat</h1><div className="sub">Ask questions about your HMI MES data</div></div></div>
       <div className="status"><span className={`dot ${health.state === 'ok' ? 'ok' : ''}`} /><span>{health.state === 'checking' ? 'Checking connections…' : health.state === 'ok' ? `Connected · ${health.model}` : 'Database connection unavailable'}</span></div>
+      <nav className="main-nav" aria-label="Main navigation">
+        <button className={page === 'chat' ? 'active' : ''} onClick={() => setPage('chat')}>Chat</button>
+        <button className={page === 'upload' ? 'active' : ''} onClick={() => setPage('upload')}>Upload documents</button>
+      </nav>
     </header>
+    {page === 'upload' ? <UploadPage vectorHealth={vectorHealth} /> : <>
     <section className="messages" ref={listRef} aria-live="polite">
       {!hasMessages && <div className="welcome"><div className="big" aria-hidden="true">◉</div><h2>What would you like to know?</h2><p>Ask a question in plain language. I’ll look up the matching records and explain what I find.</p><div className="examples">{examples.map(example => <button className="chip" key={example} onClick={() => { setQuestion(example); inputRef.current?.focus(); }}>{example}</button>)}</div></div>}
       {messages.map((item, index) => <Message item={item} key={index} />)}
@@ -82,5 +96,6 @@ export default function App() {
       <button className="send" disabled={busy || !question.trim()}>{busy ? 'Sending…' : 'Send'}</button>
     </form>
     <div className="fine">Results come directly from your connected database.</div>
+    </>}
   </main>;
 }

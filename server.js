@@ -1,13 +1,53 @@
 require('dotenv').config();
 const express = require('express');
 const sql = require('mssql');
+const multer = require('multer');
+const pdfParse = require('pdf-parse');
+const mammoth = require('mammoth');
+const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { ChromaClient, DefaultEmbeddingFunction } = require('chromadb');
 
 const app = express();
 app.use(express.json({ limit: '32kb' }));
 const clientDist = path.join(__dirname, 'dist');
 app.use(express.static(clientDist));
+
+const chromaUrl = (process.env.CHROMA_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
+const chromaCollectionName = process.env.CHROMA_COLLECTION || 'uploaded_documents';
+const chroma = new ChromaClient({ path: chromaUrl });
+const documentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 10 }
+});
+const documentExtensions = new Set(['.pdf', '.docx', '.txt', '.md']);
+
+function splitIntoChunks(value, maxLength = 1200, overlap = 160) {
+  const text = String(value).replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').trim();
+  const chunks = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = Math.min(start + maxLength, text.length);
+    if (end < text.length) {
+      const boundary = text.lastIndexOf(' ', end);
+      if (boundary > start + Math.floor(maxLength / 2)) end = boundary;
+    }
+    const chunk = text.slice(start, end).trim();
+    if (chunk) chunks.push(chunk);
+    if (end >= text.length) break;
+    start = Math.max(start + 1, end - overlap);
+  }
+  return chunks;
+}
+
+async function extractDocumentText(file) {
+  const extension = path.extname(file.originalname).toLowerCase();
+  if (!documentExtensions.has(extension)) throw new Error(`${file.originalname}: use PDF, DOCX, TXT, or MD files.`);
+  if (extension === '.pdf') return (await pdfParse(file.buffer)).text;
+  if (extension === '.docx') return (await mammoth.extractRawText({ buffer: file.buffer })).value;
+  return file.buffer.toString('utf8');
+}
 
 const ollamaUrl = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
 const model = process.env.OLLAMA_MODEL || 'llama3.2:1b';
@@ -170,6 +210,77 @@ app.get('/api/health', async (_req, res) => {
     res.json({ ok: true, model, database: getDbConfig().database });
   } catch (err) {
     res.status(503).json({ ok: false, error: err.message, model, database: getDbConfig().database });
+  }
+});
+
+app.get('/api/vectors/health', async (_req, res) => {
+  try {
+    await chroma.heartbeat();
+    res.json({ ok: true, collection: chromaCollectionName });
+  } catch (err) {
+    res.status(503).json({ ok: false, error: `Could not connect to Chroma at ${chromaUrl}: ${err.message}` });
+  }
+});
+
+app.post('/api/documents/upload', (req, res, next) => {
+  documentUpload.array('files', 10)(req, res, err => {
+    if (!err) return next();
+    const message = err.code === 'LIMIT_FILE_SIZE'
+      ? 'Each document must be 10 MB or smaller.'
+      : err.code === 'LIMIT_FILE_COUNT'
+        ? 'Upload up to 10 documents at a time.'
+        : err.message || 'Could not read the uploaded documents.';
+    res.status(400).json({ error: message });
+  });
+}, async (req, res) => {
+  const files = req.files || [];
+  if (!files.length) return res.status(400).json({ error: 'Choose at least one document to upload.' });
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,61}[a-zA-Z0-9]$/.test(chromaCollectionName)) {
+    return res.status(500).json({ error: 'CHROMA_COLLECTION must be 3–63 letters, numbers, underscores, or hyphens.' });
+  }
+
+  try {
+    const prepared = [];
+    for (const file of files) {
+      const text = await extractDocumentText(file);
+      const chunks = splitIntoChunks(text);
+      if (!chunks.length) throw new Error(`${file.originalname}: no readable text was found. Scanned PDFs need OCR before upload.`);
+      prepared.push({
+        name: path.basename(file.originalname.replace(/\\/g, '/')),
+        id: randomUUID(),
+        chunks
+      });
+    }
+
+    const totalChunks = prepared.reduce((total, file) => total + file.chunks.length, 0);
+    if (totalChunks > 500) return res.status(413).json({ error: 'This upload creates more than 500 text chunks. Upload fewer or smaller documents at a time.' });
+
+    const ids = [];
+    const documents = [];
+    const metadatas = [];
+    const uploadedAt = new Date().toISOString();
+    for (const file of prepared) {
+      file.chunks.forEach((chunk, index) => {
+        ids.push(`${file.id}-${index}`);
+        documents.push(chunk);
+        metadatas.push({ filename: file.name, fileId: file.id, chunkIndex: index, uploadedAt });
+      });
+    }
+
+    const collection = await chroma.getOrCreateCollection({
+      name: chromaCollectionName,
+      embeddingFunction: new DefaultEmbeddingFunction()
+    });
+    await collection.add({ ids, documents, metadatas });
+    res.json({
+      ok: true,
+      collection: chromaCollectionName,
+      files: prepared.map(file => ({ name: file.name, chunks: file.chunks.length })),
+      chunksAdded: totalChunks
+    });
+  } catch (err) {
+    console.error('Document upload failed:', err.message);
+    res.status(500).json({ error: err.message || 'Could not save documents to Chroma.' });
   }
 });
 
