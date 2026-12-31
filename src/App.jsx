@@ -246,5 +246,6 @@ export default function App() {
     </form>
     {/* <div className="fine">Results come directly from your connected database.</div> */}
     </>}
+    <footer className="app-footer">Developed and maintained by <a href="https://napeans.com/" target="_blank" rel="noreferrer">Napeans Technologies</a><span aria-hidden="true"> · </span>© {new Date().getFullYear()} Napeans Technologies. All rights reserved.</footer>
   </main>;
 }
