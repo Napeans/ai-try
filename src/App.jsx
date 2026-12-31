@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import UploadPage from './UploadPage.jsx';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 
 const examples = ['Show the latest results', 'How many records are there?', "Summarize today's data"];
 
@@ -13,7 +15,9 @@ function ResultsTable({ rows }) {
 
 function Message({ item }) {
   return <article className={`msg ${item.kind}${item.error ? ' error' : ''}`}>
-    <div>{item.text}</div>
+    <div className="message-body">
+      {item.kind === 'bot' ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown> : item.text}
+    </div>
     {item.sql && <pre className="sql">{item.sql}</pre>}
     <ResultsTable rows={item.rows} />
   </article>;

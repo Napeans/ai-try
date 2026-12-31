@@ -153,6 +153,14 @@ async function askModel(prompt, format) {
   const data = await response.json();
   return data.choices?.[0]?.message?.content || '';
 }
+function normalizeAnswer(value) {
+  return String(value || '')
+    .replace(/<br\s*\/?\s*>/gi, '\n')
+    .replace(/\\([*_`{}\[\]()#+.!|>~-])/g, '$1')
+    .replace(/\\\s*\r?\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 async function translateQuestionToEnglish(question, language) {
   const raw = await askModel(
     `Translate this ${language} search question into concise English. Preserve names, dates, identifiers, and the user's intent. Do not answer it. Return JSON only: {"english":"..."}.\nQUESTION: ${question}`,
@@ -445,7 +453,7 @@ app.post('/api/chat', async (req, res) => {
       }
     } else sqlError = 'No tables were found in the database.';
   } catch (err) {
-    sqlError = err.name === 'AbortError' || err.name === 'TimeoutError' ? 'Ollama took too long to respond.' : err.code === 'ECONNREFUSED' || err.code === 'ETIMEOUT' ? 'Could not connect to SQL Server.' : err.message || 'Database lookup failed.';
+    sqlError = err.name === 'AbortError' || err.name === 'TimeoutError' ? 'Groq took too long to respond.' : err.code === 'ECONNREFUSED' || err.code === 'ETIMEOUT' ? 'Could not connect to SQL Server.' : err.message || 'Database lookup failed.';
     console.warn('SQL lookup unavailable:', sqlError);
   }
   }
@@ -474,6 +482,7 @@ Rules:
 6. Include relevant numbers, dates and names.
 7. Mention the source document if available.
 8. Answer in ${responseLanguage}, except use the exact fallback phrase above when information is missing.
+9. For technical answers, use short headings and numbered steps. Put code in fenced blocks with the correct language tag; do not put code blocks inside tables.
 
 Context:
 ${context}
@@ -485,7 +494,7 @@ Answer:`;
     const answer = await askModel(summaryPrompt);
     chatJob.phase = 'complete';
     setTimeout(() => chatJobs.delete(jobId), 60000).unref();
-    res.json({ answer: answer.trim() || 'I could not form an answer from the available sources.', rows: rows.slice(0, 100), sql: sqlStatement });
+    res.json({ answer: normalizeAnswer(answer) || 'I could not form an answer from the available sources.', rows: rows.slice(0, 100), sql: sqlStatement });
   } catch (err) {
     chatJob.phase = 'failed';
     setTimeout(() => chatJobs.delete(jobId), 60000).unref();
