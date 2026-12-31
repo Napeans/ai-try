@@ -253,7 +253,7 @@ app.post('/api/documents/upload', (req, res, next) => {
     }
 
     const totalChunks = prepared.reduce((total, file) => total + file.chunks.length, 0);
-    if (totalChunks > 500) return res.status(413).json({ error: 'This upload creates more than 500 text chunks. Upload fewer or smaller documents at a time.' });
+
 
     const ids = [];
     const documents = [];
@@ -271,7 +271,15 @@ app.post('/api/documents/upload', (req, res, next) => {
       name: chromaCollectionName,
       embeddingFunction: new DefaultEmbeddingFunction()
     });
-    await collection.add({ ids, documents, metadatas });
+    const batchSize = 500;
+    for (let start = 0; start < totalChunks; start += batchSize) {
+      const end = Math.min(start + batchSize, totalChunks);
+      await collection.add({
+        ids: ids.slice(start, end),
+        documents: documents.slice(start, end),
+        metadatas: metadatas.slice(start, end)
+      });
+    }
     res.json({
       ok: true,
       collection: chromaCollectionName,
