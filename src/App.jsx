@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import UploadPage from './UploadPage.jsx';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import './code-block.css';
 
 const examples = ['Show the latest results', 'How many records are there?', "Summarize today's data"];
 
@@ -13,10 +14,41 @@ function ResultsTable({ rows }) {
   </table></div>;
 }
 
-function Message({ item }) {
+function CodeBlock({ children, onCopy }) {
+  const code = String(children?.props?.children ?? '').replace(/\n$/, '');
+  const language = String(children?.props?.className || '').replace(/^language-/, '');
+  const [copied, setCopied] = useState(false);
+  async function copyCode() {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setCopied(false);
+    }
+  }
+  return <div className="code-block">
+    <div className="code-toolbar"><span>{language || 'Code'}</span><button type="button" onClick={copyCode} aria-label="Copy code">{copied ? 'Copied' : 'Copy code'}</button></div>
+    <pre>{children}</pre>
+  </div>;
+}
+
+function Message({ item, onTypingProgress }) {
+  const [shownText, setShownText] = useState(item.animate ? '' : item.text);
+  useEffect(() => {
+    if (!item.animate) return;
+    let position = 0;
+    const timer = window.setInterval(() => {
+      position = Math.min(position + 7, item.text.length);
+      setShownText(item.text.slice(0, position));
+      onTypingProgress?.();
+      if (position >= item.text.length) window.clearInterval(timer);
+    }, 14);
+    return () => window.clearInterval(timer);
+  }, [item.animate, item.text, onTypingProgress]);
   return <article className={`msg ${item.kind}${item.error ? ' error' : ''}`}>
     <div className="message-body">
-      {item.kind === 'bot' ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown> : item.text}
+      {item.kind === 'bot' ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ pre: CodeBlock }}>{shownText}</ReactMarkdown> : item.text}
     </div>
     {item.sql && <pre className="sql">{item.sql}</pre>}
     <ResultsTable rows={item.rows} />
@@ -41,6 +73,9 @@ export default function App() {
   const [page, setPage] = useState('chat');
   const inputRef = useRef(null);
   const listRef = useRef(null);
+  const scrollMessagesToBottom = useCallback(() => {
+    if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+  }, []);
 
   const checkHealth = useCallback(async () => {
     try {
@@ -149,7 +184,7 @@ export default function App() {
         error: `The chat server returned an unreadable response (HTTP ${response.status}). Please retry.`
       }));
       setMessages(current => [...current, {
-        kind: 'bot', text: data.answer || data.error || 'No response received.',
+        kind: 'bot', text: data.answer || data.error || 'No response received.', animate: true,
         error: !response.ok || Boolean(data.error), sql: data.sql, rows: data.rows
       }]);
     } catch {
@@ -176,7 +211,7 @@ export default function App() {
     {page === 'upload' ? <UploadPage vectorHealth={vectorHealth} /> : <>
     <section className="messages" ref={listRef} aria-live="polite">
       {!hasMessages && <div className="welcome"><div className="big" aria-hidden="true">◉</div><h2>What would you like to know?</h2><p>Ask a question in plain language. I’ll look up the matching records and explain what I find.</p><div className="examples">{examples.map(example => <button className="chip" key={example} onClick={() => { setQuestion(example); inputRef.current?.focus(); }}>{example}</button>)}</div></div>}
-      {messages.map((item, index) => <Message item={item} key={index} />)}
+      {messages.map((item, index) => <Message item={item} key={index} onTypingProgress={scrollMessagesToBottom} />)}
       {busy && <div className="msg bot chat-progress" role="status" aria-live="polite">
         <span className="chat-spinner" aria-hidden="true" />
         <div>
