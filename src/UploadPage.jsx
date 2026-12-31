@@ -92,8 +92,8 @@ export default function UploadPage({ vectorHealth }) {
 
   return <section className="upload-page">
     <div className="upload-heading">
-      <div><p className="eyebrow">KNOWLEDGE BASE</p><h2>Upload documents</h2><p className="upload-lead">Add files to Chroma so their text can be searched by meaning.</p></div>
-      <div className={`vector-badge ${vectorHealth.state}`}><span className={`dot ${vectorHealth.state === 'ok' ? 'ok' : ''}`} />{vectorHealth.state === 'checking' ? 'Checking Chroma…' : vectorHealth.state === 'ok' ? `Chroma ready · ${vectorHealth.collection}` : 'Chroma unavailable'}</div>
+      <div><p className="eyebrow">KNOWLEDGE BASE</p><h2>Upload documents</h2><p className="upload-lead">Add files to Pinecone so their text can be searched by meaning.</p></div>
+      <div className={`vector-badge ${vectorHealth.state}`}><span className={`dot ${vectorHealth.state === 'ok' ? 'ok' : ''}`} />{vectorHealth.state === 'checking' ? 'Checking Pinecone…' : vectorHealth.state === 'ok' ? `Pinecone ready · ${vectorHealth.collection}` : 'Pinecone unavailable'}</div>
     </div>
 
     <form className="upload-card" onSubmit={upload}>
@@ -122,6 +122,6 @@ export default function UploadPage({ vectorHealth }) {
       <div className="upload-actions"><p>Text is extracted and split into overlapping chunks before it is stored.</p><button className="send upload-button" disabled={!files.length || busy || vectorHealth.state !== 'ok'}>{busy ? 'Uploading and indexing…' : 'Upload documents'}</button></div>
     </form>
 
-    <div className="upload-note"><strong>Where it goes</strong><span>Documents are stored in the <code>{vectorHealth.collection || 'uploaded_documents'}</code> collection on your local Chroma server. Scanned PDFs need OCR before upload.</span></div>
+    <div className="upload-note"><strong>Where it goes</strong><span>Documents are stored in the <code>{vectorHealth.collection || 'uploaded-documents'}</code> Pinecone index. Scanned PDFs need OCR before upload.</span></div>
   </section>;
 }

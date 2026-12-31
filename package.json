@@ -1,8 +1,8 @@
 {
-  "name": "ollama-sql-chat",
+  "name": "groq-sql-chat",
   "version": "1.0.0",
   "private": true,
-  "description": "Chat with a SQL Server database using a local Ollama model",
+  "description": "Chat with SQL Server and uploaded documents using Groq",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -13,7 +13,6 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "chromadb": "^2.4.6",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "mammoth": "^1.13.1",

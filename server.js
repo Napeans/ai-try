@@ -7,16 +7,17 @@ const mammoth = require('mammoth');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { ChromaClient, DefaultEmbeddingFunction } = require('chromadb');
 
 const app = express();
 app.use(express.json({ limit: '32kb' }));
 const clientDist = path.join(__dirname, 'dist');
 app.use(express.static(clientDist));
 
-const chromaUrl = (process.env.CHROMA_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
-const chromaCollectionName = process.env.CHROMA_COLLECTION || 'uploaded_documents';
-const chroma = new ChromaClient({ path: chromaUrl });
+const pineconeApiKey = process.env.PINECONE_API_KEY || '';
+const pineconeIndexName = process.env.PINECONE_INDEX || 'uploaded-documents';
+const pineconeNamespace = process.env.PINECONE_NAMESPACE || '__default__';
+const pineconeApiVersion = '2026-10';
+let pineconeHostPromise;
 const documentUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 10 }
@@ -25,6 +26,50 @@ const documentExtensions = new Set(['.pdf', '.docx', '.txt', '.md']);
 const uploadJobs = new Map();
 const chatJobs = new Map();
 
+async function pineconeControl(pathname) {
+  if (!pineconeApiKey) throw new Error('Set PINECONE_API_KEY in .env to use Pinecone.');
+  const response = await fetch(`https://api.pinecone.io${pathname}`, {
+    headers: { 'Api-Key': pineconeApiKey, 'X-Pinecone-Api-Version': pineconeApiVersion },
+    signal: AbortSignal.timeout(aiTimeoutMs)
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(`Pinecone returned HTTP ${response.status}: ${data.message || data.error || 'Index lookup failed.'}`);
+  return data;
+}
+
+async function getPineconeIndexHost() {
+  if (!pineconeHostPromise) {
+    pineconeHostPromise = pineconeControl(`/indexes/${encodeURIComponent(pineconeIndexName)}`).then(index => {
+      if (!index.status?.ready) throw new Error(`Pinecone index "${pineconeIndexName}" is not ready.`);
+      if (!index.host) throw new Error(`Pinecone did not return a host for index "${pineconeIndexName}".`);
+      return index.host;
+    }).catch(err => {
+      pineconeHostPromise = null;
+      throw err;
+    });
+  }
+  return pineconeHostPromise;
+}
+
+async function pineconeData(pathname, body) {
+  const host = await getPineconeIndexHost();
+  const response = await fetch(`https://${host}${pathname}`, {
+    method: 'POST',
+    headers: { 'Api-Key': pineconeApiKey, 'X-Pinecone-Api-Version': pineconeApiVersion, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(aiTimeoutMs)
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(`Pinecone returned HTTP ${response.status}: ${data.message || data.error || 'Index request failed.'}`);
+  return data;
+}
+
+async function deletePineconeDocuments(ids) {
+  const namespacePath = `/namespaces/${encodeURIComponent(pineconeNamespace)}/documents/delete`;
+  for (let start = 0; start < ids.length; start += 1000) {
+    await pineconeData(namespacePath, { ids: ids.slice(start, start + 1000) });
+  }
+}
 function splitIntoChunks(value, maxLength = 1200, overlap = 160) {
   const text = String(value).replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').trim();
   const chunks = [];
@@ -51,9 +96,9 @@ async function extractDocumentText(file) {
   return file.buffer.toString('utf8');
 }
 
-const ollamaUrl = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
-const model = process.env.OLLAMA_MODEL || 'llama3.2:1b';
-const ollamaTimeoutMs = Number(process.env.OLLAMA_TIMEOUT_MS || 180000);
+const groqApiKey = process.env.GROQ_API_KEY || '';
+const groqModel = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
+const aiTimeoutMs = Number(process.env.AI_TIMEOUT_MS || 120000);
 
 function getDbConfig() {
   const envPath = path.join(__dirname, '.env');
@@ -89,23 +134,27 @@ const pool = async () => {
   if (previous) previous.then(oldPool => setTimeout(() => oldPool.close().catch(() => {}), 30000)).catch(() => {});
   return promise;
 };
-async function askOllama(prompt, format) {
-  const response = await fetch(`${ollamaUrl}/api/generate`, {
+async function askModel(prompt, format) {
+  if (!groqApiKey) throw new Error('Set GROQ_API_KEY in .env to use Groq.');
+  const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model, prompt, stream: false, ...(format ? { format } : {}) }),
-    signal: AbortSignal.timeout(ollamaTimeoutMs)
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${groqApiKey}` },
+    body: JSON.stringify({
+      model: groqModel,
+      messages: [{ role: 'user', content: prompt }],
+      ...(format ? { response_format: { type: 'json_object' } } : {})
+    }),
+    signal: AbortSignal.timeout(aiTimeoutMs)
   });
   if (!response.ok) {
-    const detail = (await response.text()).slice(0, 300);
-    throw new Error(`Ollama returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
+    const detail = (await response.text()).slice(0, 500);
+    throw new Error(`Groq returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
   }
   const data = await response.json();
-  return data.response || '';
+  return data.choices?.[0]?.message?.content || '';
 }
-
 async function translateQuestionToEnglish(question, language) {
-  const raw = await askOllama(
+  const raw = await askModel(
     `Translate this ${language} search question into concise English. Preserve names, dates, identifiers, and the user's intent. Do not answer it. Return JSON only: {"english":"..."}.\nQUESTION: ${question}`,
     { type: 'object', properties: { english: { type: 'string' } }, required: ['english'] }
   );
@@ -185,7 +234,7 @@ async function getRelevantSchema(searchQuestion, schema) {
   const tableList = catalog.map(t => t.catalog).join('\n');
   const prompt = `Choose up to 3 SQL Server tables that best contain the information requested. Return only JSON: {"tables":["schema.table"]}. Use exact names from the catalog. If unsure, choose the closest tables based on their columns.\nQUESTION: ${searchQuestion}\nTABLES:\n${tableList}`;
   try {
-    const raw = await askOllama(prompt, { type: 'object', properties: { tables: { type: 'array', items: { type: 'string' } } }, required: ['tables'] });
+    const raw = await askModel(prompt, { type: 'object', properties: { tables: { type: 'array', items: { type: 'string' } } }, required: ['tables'] });
     const parsed = JSON.parse(raw);
     const selected = catalog.filter(t => Array.isArray(parsed.tables) && parsed.tables.some(name => String(name).toLowerCase() === `${t.schema}.${t.table}`.toLowerCase() || String(name).toLowerCase() === t.table.toLowerCase()));
     if (selected.length) return schema.filter(c => selected.some(t => t.schema === c.TABLE_SCHEMA && t.table === c.TABLE_NAME));
@@ -221,21 +270,20 @@ function validateReadOnlyQuery(query) {
 app.get('/api/health', async (_req, res) => {
   try {
     await pool();
-    res.json({ ok: true, model, database: getDbConfig().database });
+    res.json({ ok: true, model: groqModel, database: getDbConfig().database });
   } catch (err) {
-    res.status(503).json({ ok: false, error: err.message, model, database: getDbConfig().database });
+    res.status(503).json({ ok: false, error: err.message, model: groqModel, database: getDbConfig().database });
   }
 });
 
 app.get('/api/vectors/health', async (_req, res) => {
   try {
-    await chroma.heartbeat();
-    res.json({ ok: true, collection: chromaCollectionName });
+    await getPineconeIndexHost();
+    res.json({ ok: true, collection: pineconeIndexName });
   } catch (err) {
-    res.status(503).json({ ok: false, error: `Could not connect to Chroma at ${chromaUrl}: ${err.message}` });
+    res.status(503).json({ ok: false, error: `Could not connect to Pinecone index "${pineconeIndexName}": ${err.message}` });
   }
 });
-
 app.get('/api/documents/upload-progress/:id', (req, res) => {
   const job = uploadJobs.get(req.params.id);
   if (!job) return res.status(404).json({ error: 'Upload progress not found.' });
@@ -259,9 +307,6 @@ app.post('/api/documents/upload', (req, res, next) => {
 
   const files = req.files || [];
   if (!files.length) return res.status(400).json({ error: 'Choose at least one document to upload.' });
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,61}[a-zA-Z0-9]$/.test(chromaCollectionName)) {
-    return res.status(500).json({ error: 'CHROMA_COLLECTION must be 3–63 letters, numbers, underscores, or hyphens.' });
-  }
 
   try {
     const prepared = [];
@@ -269,52 +314,41 @@ app.post('/api/documents/upload', (req, res, next) => {
       const text = await extractDocumentText(file);
       const chunks = splitIntoChunks(text);
       if (!chunks.length) throw new Error(`${file.originalname}: no readable text was found. Scanned PDFs need OCR before upload.`);
-      prepared.push({
-        name: path.basename(file.originalname.replace(/\\/g, '/')),
-        id: randomUUID(),
-        chunks
-      });
+      prepared.push({ name: path.basename(file.originalname.replace(/\\/g, '/')), id: randomUUID(), chunks });
     }
 
     const totalChunks = prepared.reduce((total, file) => total + file.chunks.length, 0);
     job.phase = 'indexing';
     job.total = totalChunks;
 
-
-    const ids = [];
-    const documents = [];
-    const metadatas = [];
     const uploadedAt = new Date().toISOString();
+    const documents = [];
     for (const file of prepared) {
-      file.chunks.forEach((chunk, index) => {
-        ids.push(`${file.id}-${index}`);
-        documents.push(chunk);
-        metadatas.push({ filename: file.name, fileId: file.id, chunkIndex: index, uploadedAt });
-      });
+      file.chunks.forEach((chunk, index) => documents.push({
+        _id: `${file.id}-${index}`,
+        chunk_text: chunk,
+        filename: file.name,
+        fileId: file.id,
+        chunkIndex: index,
+        uploadedAt
+      }));
     }
 
-    const collection = await chroma.getOrCreateCollection({
-      name: chromaCollectionName,
-      embeddingFunction: new DefaultEmbeddingFunction()
-    });
-    const batchSize = 100;
+    const namespacePath = `/namespaces/${encodeURIComponent(pineconeNamespace)}/documents/upsert`;
+    const batchSize = 96;
     for (let start = 0; start < totalChunks; start += batchSize) {
       if (job.cancelled) {
-        await collection.delete({ ids });
+        await deletePineconeDocuments(documents.map(document => document._id));
         job.phase = 'cancelled';
         setTimeout(() => uploadJobs.delete(jobId), 60000).unref();
         return;
       }
       const end = Math.min(start + batchSize, totalChunks);
-      await collection.add({
-        ids: ids.slice(start, end),
-        documents: documents.slice(start, end),
-        metadatas: metadatas.slice(start, end)
-      });
+      await pineconeData(namespacePath, { documents: documents.slice(start, end) });
       job.completed = end;
     }
     if (job.cancelled) {
-      await collection.delete({ ids });
+      await deletePineconeDocuments(documents.map(document => document._id));
       job.phase = 'cancelled';
       setTimeout(() => uploadJobs.delete(jobId), 60000).unref();
       return;
@@ -323,7 +357,7 @@ app.post('/api/documents/upload', (req, res, next) => {
     setTimeout(() => uploadJobs.delete(jobId), 60000).unref();
     res.json({
       ok: true,
-      collection: chromaCollectionName,
+      collection: pineconeIndexName,
       files: prepared.map(file => ({ name: file.name, chunks: file.chunks.length })),
       chunksAdded: totalChunks
     });
@@ -331,10 +365,9 @@ app.post('/api/documents/upload', (req, res, next) => {
     job.phase = 'failed';
     setTimeout(() => uploadJobs.delete(jobId), 60000).unref();
     console.error('Document upload failed:', err.message);
-    res.status(500).json({ error: err.message || 'Could not save documents to Chroma.' });
+    res.status(500).json({ error: err.message || 'Could not save documents to Pinecone.' });
   }
 });
-
 app.get('/api/chat/progress/:id', (req, res) => {
   const job = chatJobs.get(req.params.id);
   if (!job) return res.status(404).json({ error: 'Chat progress not found.' });
@@ -360,16 +393,18 @@ app.post('/api/chat', async (req, res) => {
   }
 
   try {
-    const collection = await chroma.getCollection({ name: chromaCollectionName, embeddingFunction: new DefaultEmbeddingFunction() });
     const queryTexts = [...new Set([searchQuestion, question])];
-    const matches = await collection.query({ queryTexts, nResults: 8 });
-    const docs = (matches.documents || []).flat();
-    const metadatas = (matches.metadatas || []).flat();
+    const namespacePath = `/namespaces/${encodeURIComponent(pineconeNamespace)}/documents/search`;
+    const results = await Promise.all(queryTexts.map(query => pineconeData(namespacePath, {
+      top_k: 8,
+      score_by: [{ type: 'embed', fields: ['chunk_text'], query }],
+      include_fields: ['chunk_text', 'filename', 'fileId', 'chunkIndex', 'uploadedAt']
+    })));
     const uniqueSources = new Map();
-    docs.forEach((text, index) => {
-      const content = String(text || '').trim();
-      if (content && !uniqueSources.has(content)) uniqueSources.set(content, { filename: metadatas[index]?.filename || 'uploaded document', text: content });
-    });
+    for (const match of results.flatMap(result => result.matches || [])) {
+      const content = String(match.chunk_text || '').trim();
+      if (content && !uniqueSources.has(content)) uniqueSources.set(content, { filename: match.filename || 'uploaded document', text: content });
+    }
     documentSources = [...uniqueSources.values()];
   } catch (err) {
     if (!/not found|does not exist|404/i.test(err.message || '')) console.warn('Document search unavailable:', err.message);
@@ -393,7 +428,7 @@ app.post('/api/chat', async (req, res) => {
         let queryError = '';
         for (let attempt = 0; attempt < 2; attempt++) {
           const sqlPrompt = `You answer the user's database question by writing exactly one SQL Server SELECT query. Return only JSON with a string property sql. The value must start with SELECT, with no Markdown or explanation. Use only these available columns. Use the user's meaning to select the right fields and filters; do not require the user to name tables. Never modify data. Use TOP (100), maximum 500 rows. Do not use comments or semicolons. For date-wise counts, group by CONVERT(date, the date/logdate column), return date and COUNT_BIG(*), ordered by date. If the schema cannot answer the request, return {"sql":""}.\nQUESTION: ${searchQuestion}\nAVAILABLE SCHEMA:\n${schemaText}${queryError ? `\nPREVIOUS QUERY ERROR: ${queryError}\nRevise the query to fix this error.` : ''}`;
-          const generated = await askOllama(sqlPrompt, { type: 'object', properties: { sql: { type: 'string' } }, required: ['sql'] });
+          const generated = await askModel(sqlPrompt, { type: 'object', properties: { sql: { type: 'string' } }, required: ['sql'] });
           const candidate = extractSql(generated);
           if (!candidate) break;
           try {
@@ -447,7 +482,7 @@ Question:
 ${question}
 
 Answer:`;
-    const answer = await askOllama(summaryPrompt);
+    const answer = await askModel(summaryPrompt);
     chatJob.phase = 'complete';
     setTimeout(() => chatJobs.delete(jobId), 60000).unref();
     res.json({ answer: answer.trim() || 'I could not form an answer from the available sources.', rows: rows.slice(0, 100), sql: sqlStatement });
@@ -464,7 +499,7 @@ app.get('*', (req, res, next) => {
   if (req.path.startsWith('/api/')) return next();
   res.sendFile(path.join(clientDist, 'index.html'), err => { if (err) next(); });
 });
-app.listen(port, () => console.log(`Ollama SQL Chat is running at http://localhost:${port}`));
+app.listen(port, () => console.log(`SQL Chat is running at http://localhost:${port}`));
 
 
 
