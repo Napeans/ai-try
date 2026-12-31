@@ -399,7 +399,7 @@ app.post('/api/chat', async (req, res) => {
 
   try {
     const documentText = documentSources.map((source, index) => `[Document ${index + 1}: ${source.filename}]\n${source.text}`).join('\n\n');
-    const summaryPrompt = `Answer the user using the uploaded document excerpts as the primary source. Use database rows only when the question explicitly asks for database, SQL, table, or record information. Treat the provided sources as the only factual sources; do not invent details. If the excerpts do not contain the answer, say so clearly. Cite the source filename when using document information.\nQUESTION: ${question}\nUPLOADED DOCUMENT EXCERPTS:\n${documentText || '(No relevant excerpts found.)'}\nDATABASE ROWS (${rows.length}):\n${JSON.stringify(rows.slice(0, 100))}`;
+    const summaryPrompt = `Answer the user in the same language they used, using the uploaded document excerpts as the primary source. Use database rows only when the question explicitly asks for database, SQL, table, or record information. Treat the provided sources as the only factual sources; do not invent details. If the excerpts do not contain the answer, say so clearly. Cite the source filename when using document information.\nQUESTION: ${question}\nUPLOADED DOCUMENT EXCERPTS:\n${documentText || '(No relevant excerpts found.)'}\nDATABASE ROWS (${rows.length}):\n${JSON.stringify(rows.slice(0, 100))}`;
     const answer = await askOllama(summaryPrompt);
     chatJob.phase = 'complete';
     setTimeout(() => chatJobs.delete(jobId), 60000).unref();

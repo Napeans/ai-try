@@ -25,6 +25,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [chatPhase, setChatPhase] = useState('documents');
   const [recording, setRecording] = useState(false);
+  const [voiceLanguage, setVoiceLanguage] = useState('en-IN');
   const [voiceError, setVoiceError] = useState('');
   const recognitionRef = useRef(null);
   const voiceTranscriptRef = useRef('');
@@ -65,7 +66,7 @@ export default function App() {
     voiceBaseRef.current = question.trim();
     voiceTranscriptRef.current = '';
     const recognition = new SpeechRecognition();
-    recognition.lang = 'en-US';
+    recognition.lang = voiceLanguage;
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.maxAlternatives = 1;
@@ -160,7 +161,11 @@ export default function App() {
     </section>
     <form className="composer" onSubmit={submit}>
       <input ref={inputRef} value={question} onChange={event => setQuestion(event.target.value)} autoComplete="off" placeholder="Ask a question about your data…" maxLength={2000} aria-label="Question" />
-      <button type="button" className={`voice-button${recording ? ' recording' : ''}`} onClick={() => recording ? recognitionRef.current?.stop() : startVoiceSearch()} disabled={busy} aria-label={recording ? 'Stop voice recording' : 'Start voice search'} aria-pressed={recording} title={recording ? 'Stop recording' : 'Search by voice'}>{recording ? '■' : '🎙'}</button>
+      <select className="voice-language" value={voiceLanguage} onChange={event => setVoiceLanguage(event.target.value)} disabled={recording || busy} aria-label="Voice search language">
+        <option value="en-IN">English</option>
+        <option value="hi-IN">हिन्दी</option>
+        <option value="ta-IN">தமிழ்</option>
+      </select>      <button type="button" className={`voice-button${recording ? ' recording' : ''}`} onClick={() => recording ? recognitionRef.current?.stop() : startVoiceSearch()} disabled={busy} aria-label={recording ? 'Stop voice recording' : 'Start voice search'} aria-pressed={recording} title={recording ? 'Stop recording' : 'Search by voice'}>{recording ? '■' : '🎙'}</button>
       <button className="send" disabled={busy || !question.trim()}>{busy ? 'Sending…' : 'Send'}</button>
       {recording && <div className="voice-status" role="status">Listening… speak your question.</div>}
       {voiceError && <div className="voice-error" role="status">{voiceError}</div>}
