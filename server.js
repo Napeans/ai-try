@@ -419,12 +419,34 @@ app.post('/api/chat', async (req, res) => {
   if (!documentSources.length && !sqlStatement) {
     chatJob.phase = 'complete';
     setTimeout(() => chatJobs.delete(jobId), 60000).unref();
-    return res.status(sqlError ? 500 : 200).json({ answer: sqlError ? `${sqlError} No matching uploaded document content was found either.` : 'I could not find relevant information in the uploaded documents or database.', rows: [], sql: null });
+    return res.status(200).json({ answer: 'Information not found in the documents.', rows: [], sql: null });
   }
 
   try {
     const documentText = documentSources.map((source, index) => `[Document ${index + 1}: ${source.filename}]\n${source.text}`).join('\n\n');
-    const summaryPrompt = `Answer the user in ${responseLanguage}, even if the question or source material uses another language. Use the uploaded document excerpts as the primary source. Use database rows only when the question explicitly asks for database, SQL, table, or record information. Treat the provided sources as the only factual sources; do not invent details. If the excerpts do not contain the answer, say so clearly. Cite the source filename when using document information.\nQUESTION: ${question}\nUPLOADED DOCUMENT EXCERPTS:\n${documentText || '(No relevant excerpts found.)'}\nDATABASE ROWS (${rows.length}):\n${JSON.stringify(rows.slice(0, 100))}`;
+    const context = `UPLOADED DOCUMENT EXCERPTS:
+${documentText || '(No relevant excerpts found.)'}
+DATABASE ROWS (${rows.length}):
+${JSON.stringify(rows.slice(0, 100))}`;
+    const summaryPrompt = `You are a document question-answering assistant.
+
+Rules:
+1. Answer only using the provided context.
+2. Do not use your general knowledge.
+3. Do not invent information.
+4. If the answer is not available in the context, say exactly: "Information not found in the documents."
+5. Give clear and structured answers.
+6. Include relevant numbers, dates and names.
+7. Mention the source document if available.
+8. Answer in ${responseLanguage}, except use the exact fallback phrase above when information is missing.
+
+Context:
+${context}
+
+Question:
+${question}
+
+Answer:`;
     const answer = await askOllama(summaryPrompt);
     chatJob.phase = 'complete';
     setTimeout(() => chatJobs.delete(jobId), 60000).unref();
