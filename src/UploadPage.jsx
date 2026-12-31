@@ -134,7 +134,7 @@ export default function UploadPage({ vectorHealth }) {
   return <section className="upload-page">
     <div className="upload-heading">
       <div><p className="eyebrow">KNOWLEDGE BASE</p><h2>Upload documents</h2><p className="upload-lead">Add files to Pinecone so their text can be searched by meaning.</p></div>
-      <div className={`vector-badge ${vectorHealth.state}`}><span className={`dot ${vectorHealth.state === 'ok' ? 'ok' : ''}`} />{vectorHealth.state === 'checking' ? 'Checking Pinecone…' : vectorHealth.state === 'ok' ? `Pinecone ready · ${vectorHealth.collection}` : 'Pinecone unavailable'}</div>
+      <div className={`vector-badge ${vectorHealth.state}`}><span className={`dot ${vectorHealth.state === 'ok' ? 'ok' : ''}`} />{vectorHealth.state === 'checking' ? 'Checking ' : vectorHealth.state === 'ok' ? ` ready · ${vectorHealth.collection}` : 'Pinecone unavailable'}</div>
     </div>
 
     <form className="upload-card" onSubmit={upload}>
@@ -176,6 +176,5 @@ export default function UploadPage({ vectorHealth }) {
         </div>)}
       </div>}
     </section>
-    <div className="upload-note"><strong>Where it goes</strong><span>Documents are stored in the <code>{vectorHealth.collection || 'uploaded-documents'}</code> Pinecone index. Scanned PDFs need OCR before upload.</span></div>
   </section>;
 }

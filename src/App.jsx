@@ -34,7 +34,7 @@ function CodeBlock({ children, onCopy }) {
   </div>;
 }
 
-function Message({ item, onTypingProgress }) {
+function Message({ item, onTypingProgress, onTypingComplete }) {
   const [shownText, setShownText] = useState(item.animate ? '' : item.text);
   useEffect(() => {
     if (!item.animate) return;
@@ -43,7 +43,10 @@ function Message({ item, onTypingProgress }) {
       position = Math.min(position + 7, item.text.length);
       setShownText(item.text.slice(0, position));
       onTypingProgress?.();
-      if (position >= item.text.length) window.clearInterval(timer);
+      if (position >= item.text.length) {
+        window.clearInterval(timer);
+        onTypingComplete?.(item.id);
+      }
     }, 14);
     return () => window.clearInterval(timer);
   }, [item.animate, item.text, onTypingProgress]);
@@ -76,6 +79,9 @@ export default function App() {
   const listRef = useRef(null);
   const scrollMessagesToBottom = useCallback(() => {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+  }, []);
+  const finishCurrentAnimations = useCallback(() => {
+    setMessages(current => current.map(item => item.animate ? { ...item, animate: false } : item));
   }, []);
 
   const checkHealth = useCallback(async () => {
@@ -185,7 +191,7 @@ export default function App() {
         error: `The chat server returned an unreadable response (HTTP ${response.status}). Please retry.`
       }));
       setMessages(current => [...current, {
-        kind: 'bot', text: data.answer || data.error || 'No response received.', animate: true,
+        id: crypto.randomUUID(), kind: 'bot', text: data.answer || data.error || 'No response received.', animate: true,
         error: !response.ok || Boolean(data.error), sql: data.sql, rows: data.rows
       }]);
     } catch {
@@ -202,17 +208,23 @@ export default function App() {
   const hasMessages = messages.length > 0;
   return <main className={`app${page === 'upload' ? ' app-upload' : ''}`}>
     <header className="top">
-      <div className="brand"><div className="logo" aria-hidden="true">⌕</div><div><h1>Database Chat</h1><div className="sub">Ask questions about your HMI MES data</div></div></div>
+      <div className="brand"><div className="logo" aria-hidden="true">⌕</div><div><h1>Document Search</h1>
+      {/* <div className="sub">Ask questions about your HMI MES data</div> */}
+      
+      
+      </div></div>
       {/* <div className="status"><span className={`dot ${health.state === 'ok' ? 'ok' : ''}`} /><span>{health.state === 'checking' ? 'Checking connections…' : health.state === 'ok' ? `Connected · ${health.model}` : 'Database connection unavailable'}</span></div> */}
       <nav className="main-nav" aria-label="Main navigation">
         <button className={page === 'chat' ? 'active' : ''} onClick={() => setPage('chat')}>Chat</button>
-        <button className={page === 'upload' ? 'active' : ''} onClick={() => setPage('upload')}>Upload documents</button>
+        <button className={page === 'upload' ? 'active' : ''} onClick={() => { finishCurrentAnimations(); setPage('upload'); }}>Upload documents</button>
       </nav>
     </header>
     {page === 'upload' ? <UploadPage vectorHealth={vectorHealth} /> : <>
     <section className="messages" ref={listRef} aria-live="polite">
       {!hasMessages && <div className="welcome"><div className="big" aria-hidden="true">◉</div><h2>What would you like to know?</h2><p>Ask a question in plain language. I’ll look up the matching records and explain what I find.</p><div className="examples">{examples.map(example => <button className="chip" key={example} onClick={() => { setQuestion(example); inputRef.current?.focus(); }}>{example}</button>)}</div></div>}
-      {messages.map((item, index) => <Message item={item} key={index} onTypingProgress={scrollMessagesToBottom} />)}
+      {messages.map((item, index) => <Message item={item} key={item.id || index} onTypingProgress={scrollMessagesToBottom} onTypingComplete={id => {
+        setMessages(current => current.map(message => message.id === id ? { ...message, animate: false } : message));
+      }} />)}
       {busy && <div className="msg bot chat-progress" role="status" aria-live="polite">
         <span className="chat-spinner" aria-hidden="true" />
         <div>
@@ -232,7 +244,7 @@ export default function App() {
       {recording && <div className="voice-status" role="status">Recording… click the microphone again to finish.</div>}
       {voiceProcessing && <div className="voice-status" role="status">Transcribing audio and detecting its language…</div>}      {voiceError && <div className="voice-error" role="status">{voiceError}</div>}
     </form>
-    <div className="fine">Results come directly from your connected database.</div>
+    {/* <div className="fine">Results come directly from your connected database.</div> */}
     </>}
   </main>;
 }
