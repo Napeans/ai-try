@@ -3,6 +3,7 @@ import UploadPage from './UploadPage.jsx';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import './code-block.css';
+import './upload-layout.css';
 
 const examples = ['Show the latest results', 'How many records are there?', "Summarize today's data"];
 
@@ -199,7 +200,7 @@ export default function App() {
   }
 
   const hasMessages = messages.length > 0;
-  return <main className="app">
+  return <main className={`app${page === 'upload' ? ' app-upload' : ''}`}>
     <header className="top">
       <div className="brand"><div className="logo" aria-hidden="true">⌕</div><div><h1>Database Chat</h1><div className="sub">Ask questions about your HMI MES data</div></div></div>
       {/* <div className="status"><span className={`dot ${health.state === 'ok' ? 'ok' : ''}`} /><span>{health.state === 'checking' ? 'Checking connections…' : health.state === 'ok' ? `Connected · ${health.model}` : 'Database connection unavailable'}</span></div> */}

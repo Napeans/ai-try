@@ -1,0 +1,15 @@
+.app.app-upload{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;min-height:0;border:0;border-radius:0;box-shadow:none}
+.app-upload .top{flex:none;padding:16px clamp(20px,3vw,48px)}
+.app-upload .upload-page{width:100%;max-width:1600px;align-self:stretch;margin:0 auto;padding:clamp(22px,3vh,42px) clamp(22px,4vw,64px);display:grid;grid-template-columns:minmax(0,1.05fr) minmax(360px,.95fr);grid-template-rows:auto minmax(0,1fr) auto;gap:clamp(16px,2vw,28px);overflow:auto}
+.app-upload .upload-heading{grid-column:1/-1;width:100%;max-width:none;margin:0;align-items:center}
+.app-upload .upload-heading h2{font-size:clamp(26px,2.2vw,36px);letter-spacing:-.8px}
+.app-upload .upload-lead{font-size:14px}
+.app-upload .upload-card,.app-upload .documents-card{width:100%;max-width:none;min-width:0;margin:0;padding:clamp(16px,1.8vw,26px);border-radius:18px;box-shadow:0 12px 34px #20384c0a}
+.app-upload .upload-card{display:flex;flex-direction:column;min-height:360px}
+.app-upload .dropzone{flex:1;min-height:240px}
+.app-upload .documents-card{display:flex;flex-direction:column;min-height:360px}
+.app-upload .documents-list{overflow:auto;min-height:0;padding-right:3px}
+.app-upload .document-item{padding:13px}
+.app-upload .upload-note{grid-column:1/-1;width:100%;max-width:none;margin:0;padding:14px 17px;font-size:12px}
+@media(max-width:850px){.app.app-upload{position:relative;inset:auto;width:calc(100vw - 48px);height:calc(100vh - 48px);height:calc(100dvh - 48px)}.app-upload .upload-page{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto auto;padding:22px 18px}.app-upload .upload-heading,.app-upload .upload-note{grid-column:1}.app-upload .upload-card,.app-upload .documents-card{min-height:auto}.app-upload .dropzone{min-height:210px}.app-upload .documents-list{max-height:45vh}}
+@media(max-width:600px){.app.app-upload{width:100vw;height:100vh;height:100dvh}.app-upload .top{padding:14px}.app-upload .upload-page{gap:14px;padding:18px 12px}.app-upload .upload-heading{align-items:flex-start}.app-upload .upload-heading h2{font-size:24px}.app-upload .upload-card,.app-upload .documents-card{padding:13px;border-radius:13px}.app-upload .vector-badge{max-width:100%;white-space:normal}}
