@@ -22,6 +22,7 @@ const documentUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 10 }
 });
+const audioUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
 const documentExtensions = new Set(['.pdf', '.docx', '.txt', '.md']);
 const uploadJobs = new Map();
 const chatJobs = new Map();
@@ -284,6 +285,34 @@ app.get('/api/health', async (_req, res) => {
   }
 });
 
+app.post('/api/audio/transcribe', (req, res, next) => {
+  audioUpload.single('audio')(req, res, err => {
+    if (!err) return next();
+    const message = err.code === 'LIMIT_FILE_SIZE' ? 'Voice recordings must be 25 MB or smaller.' : err.message || 'Could not read the voice recording.';
+    res.status(400).json({ error: message });
+  });
+}, async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Record a question first.' });
+  if (!groqApiKey) return res.status(503).json({ error: 'Set GROQ_API_KEY in .env to use voice search.' });
+  try {
+    const form = new FormData();
+    form.append('file', new Blob([req.file.buffer], { type: req.file.mimetype || 'audio/webm' }), req.file.originalname || 'voice.webm');
+    form.append('model', 'whisper-large-v3-turbo');
+    form.append('response_format', 'verbose_json');
+    const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${groqApiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(aiTimeoutMs)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(`Groq transcription returned HTTP ${response.status}: ${data.error?.message || data.message || 'Transcription failed.'}`);
+    res.json({ text: String(data.text || '').trim(), language: String(data.language || '').toLowerCase() });
+  } catch (err) {
+    console.error('Voice transcription failed:', err.message);
+    res.status(500).json({ error: err.message || 'Could not transcribe the recording.' });
+  }
+});
 app.get('/api/vectors/health', async (_req, res) => {
   try {
     await getPineconeIndexHost();
@@ -428,10 +457,31 @@ app.get('/api/chat/progress/:id', (req, res) => {
   if (!job) return res.status(404).json({ error: 'Chat progress not found.' });
   res.json({ phase: job.phase });
 });
+async function detectResponseLanguage(question, languageHint) {
+  const language = String(languageHint || '').toLowerCase();
+  if (language.startsWith('ta') || language.includes('tamil') || /[\u0B80-\u0BFF]/u.test(question)) return 'Tamil';
+  if (language.startsWith('hi') || language.includes('hindi') || /[\u0900-\u097F]/u.test(question)) return 'Hindi';
+  // Romanized Tamil and Hindi use Latin characters, so script checks alone
+  // incorrectly force them to English. Ask the language model to identify
+  // the language of the question without translating or answering it.
+  if (/[a-z]/i.test(question)) {
+    try {
+      const raw = await askModel(
+        `Identify the language the user is asking in. Recognize Tamil and Hindi written either in their native scripts or phonetically with Latin letters (for example, "enna" / "epdi" for Tamil and "kaise" / "kya" for Hindi). If it is mainly English, choose English. Return only JSON: {"language":"Tamil"}, {"language":"Hindi"}, or {"language":"English"}. Do not answer or translate the question.\nQUESTION: ${question}`,
+        { type: 'object', properties: { language: { type: 'string', enum: ['Tamil', 'Hindi', 'English'] } }, required: ['language'] }
+      );
+      const detected = JSON.parse(raw).language;
+      if (['Tamil', 'Hindi', 'English'].includes(detected)) return detected;
+    } catch (err) {
+      console.warn('Question language detection unavailable:', err.message);
+    }
+  }
+  return 'English';
+}
 app.post('/api/chat', async (req, res) => {
   const question = String(req.body?.message || '').trim();
-  const responseLanguage = ({ 'en-IN': 'English', 'hi-IN': 'Hindi', 'ta-IN': 'Tamil' })[req.body?.responseLanguage] || 'English';
   if (!question || question.length > 2000) return res.status(400).json({ error: 'Enter a question (up to 2,000 characters).' });
+  const responseLanguage = await detectResponseLanguage(question, req.body?.detectedLanguage);
   const jobId = String(req.body?.jobId || '');
   const chatJob = { phase: 'documents' };
   if (jobId) chatJobs.set(jobId, chatJob);

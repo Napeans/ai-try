@@ -29,10 +29,11 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [chatPhase, setChatPhase] = useState('documents');
   const [recording, setRecording] = useState(false);
-  const [voiceLanguage, setVoiceLanguage] = useState('en-IN');
+  const [voiceProcessing, setVoiceProcessing] = useState(false);
   const [voiceError, setVoiceError] = useState('');
-  const recognitionRef = useRef(null);
-  const voiceTranscriptRef = useRef('');
+  const mediaRecorderRef = useRef(null);
+  const audioStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
   const voiceBaseRef = useRef('');
   const chatProgressRef = useRef(null);
   const [health, setHealth] = useState({ state: 'checking', model: '' });
@@ -60,47 +61,72 @@ export default function App() {
   }, []);
   useEffect(() => { if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight; }, [messages, busy]);
 
-  function startVoiceSearch() {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      setVoiceError('Voice search is not supported by this browser. Try Chrome or Edge.');
+  async function startVoiceSearch() {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      setVoiceError('Audio recording is not supported by this browser. Try a current version of Chrome or Edge.');
       return;
     }
     setVoiceError('');
     voiceBaseRef.current = question.trim();
-    voiceTranscriptRef.current = '';
-    const recognition = new SpeechRecognition();
-    recognition.lang = voiceLanguage;
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.maxAlternatives = 1;
-    recognition.onstart = () => setRecording(true);
-    recognition.onresult = event => {
-      voiceTranscriptRef.current = Array.from(event.results).map(result => result[0].transcript).join(' ').trim();
-      const combined = [voiceBaseRef.current, voiceTranscriptRef.current].filter(Boolean).join(' ');
-      setQuestion(combined);
-    };
-    recognition.onerror = event => {
-      const message = event.error === 'not-allowed' || event.error === 'service-not-allowed'
-        ? 'Microphone access was blocked. Allow microphone access in your browser and try again.'
-        : event.error === 'no-speech' ? 'No speech was detected. Try again.' : 'Voice search could not start. Try again.';
-      setVoiceError(message);
-    };
-    recognition.onend = () => {
+    audioChunksRef.current = [];
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioStreamRef.current = stream;
+      const mimeType = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find(type => MediaRecorder.isTypeSupported(type));
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      recorder.ondataavailable = event => { if (event.data.size) audioChunksRef.current.push(event.data); };
+      recorder.onerror = () => setVoiceError('Audio recording failed. Please try again.');
+      recorder.onstop = async () => {
+        setRecording(false);
+        stream.getTracks().forEach(track => track.stop());
+        audioStreamRef.current = null;
+        const audioType = recorder.mimeType || 'audio/webm';
+        const extension = audioType.includes('mp4') ? 'mp4' : audioType.includes('ogg') ? 'ogg' : 'webm';
+        const audio = new Blob(audioChunksRef.current, { type: audioType });
+        audioChunksRef.current = [];
+        if (!audio.size) {
+          setVoiceError('No audio was recorded. Try again.');
+          return;
+        }
+        setVoiceProcessing(true);
+        try {
+          const formData = new FormData();
+          formData.append('audio', audio, `voice.${extension}`);
+          const response = await fetch('/api/audio/transcribe', { method: 'POST', body: formData });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || 'Could not transcribe the recording.');
+          const transcript = String(data.text || '').trim();
+          if (!transcript) throw new Error('No speech was detected. Try again.');
+          const combined = [voiceBaseRef.current, transcript].filter(Boolean).join(' ').trim();
+          if (combined.length > 2000) throw new Error('That spoken question is too long. Please shorten it and try again.');
+          setQuestion(combined);
+          submit({ preventDefault() {} }, combined, data.language);
+        } catch (err) {
+          setVoiceError(err.message || 'Could not transcribe the recording.');
+        } finally {
+          setVoiceProcessing(false);
+          mediaRecorderRef.current = null;
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    } catch (err) {
+      audioStreamRef.current?.getTracks().forEach(track => track.stop());
+      audioStreamRef.current = null;
       setRecording(false);
-      recognitionRef.current = null;
-      const combined = [voiceBaseRef.current, voiceTranscriptRef.current].filter(Boolean).join(' ').trim();
-      if (combined) submit({ preventDefault() {} }, combined);
-      else if (!voiceError) setVoiceError('No speech was detected. Try again.');
-    };
-    recognitionRef.current = recognition;
-    try { recognition.start(); }
-    catch { setRecording(false); recognitionRef.current = null; setVoiceError('Voice search could not start. Try again.'); }
+      setVoiceError(err.name === 'NotAllowedError' || err.name === 'SecurityError'
+        ? 'Microphone access was blocked. Allow microphone access in your browser and try again.'
+        : 'Could not start microphone recording. Please try again.');
+    }
   }
 
-  useEffect(() => () => recognitionRef.current?.stop(), []);
+  useEffect(() => () => {
+    if (mediaRecorderRef.current?.state === 'recording') mediaRecorderRef.current.stop();
+    audioStreamRef.current?.getTracks().forEach(track => track.stop());
+  }, []);
 
-  async function submit(event, spokenText) {
+  async function submit(event, spokenText, detectedLanguage) {
     event.preventDefault();
     const message = String(spokenText ?? question).trim();
     if (!message || busy) return;
@@ -117,7 +143,7 @@ export default function App() {
     }, 450);
     try {
       const response = await fetch('/api/chat', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message, jobId, responseLanguage: voiceLanguage })
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message, jobId, detectedLanguage })
       });
       const data = await response.json().catch(() => ({
         error: `The chat server returned an unreadable response (HTTP ${response.status}). Please retry.`
@@ -165,14 +191,10 @@ export default function App() {
     </section>
     <form className="composer" onSubmit={submit}>
       <input ref={inputRef} value={question} onChange={event => setQuestion(event.target.value)} autoComplete="off" placeholder="Ask a question about your data…" maxLength={2000} aria-label="Question" />
-      <select className="voice-language" value={voiceLanguage} onChange={event => setVoiceLanguage(event.target.value)} disabled={recording || busy} aria-label="Voice search language">
-        <option value="en-IN">English</option>
-        <option value="hi-IN">हिन्दी</option>
-        <option value="ta-IN">தமிழ்</option>
-      </select>      <button type="button" className={`voice-button${recording ? ' recording' : ''}`} onClick={() => recording ? recognitionRef.current?.stop() : startVoiceSearch()} disabled={busy} aria-label={recording ? 'Stop voice recording' : 'Start voice search'} aria-pressed={recording} title={recording ? 'Stop recording' : 'Search by voice'}>{recording ? '■' : '🎙'}</button>
-      <button className="send" disabled={busy || !question.trim()}>{busy ? 'Sending…' : 'Send'}</button>
-      {recording && <div className="voice-status" role="status">Listening… speak your question.</div>}
-      {voiceError && <div className="voice-error" role="status">{voiceError}</div>}
+      <button type="button" className={`voice-button${recording ? ' recording' : ''}`} onClick={() => recording ? mediaRecorderRef.current?.stop() : startVoiceSearch()} disabled={busy || voiceProcessing} aria-label={recording ? 'Stop voice recording' : 'Start voice search'} aria-pressed={recording} title={recording ? 'Stop recording' : 'Search by voice'}>{recording ? '■' : '🎙'}</button>
+      <button className="send" disabled={busy || voiceProcessing || recording || !question.trim()}>{busy ? 'Sending…' : 'Send'}</button>
+      {recording && <div className="voice-status" role="status">Recording… click the microphone again to finish.</div>}
+      {voiceProcessing && <div className="voice-status" role="status">Transcribing audio and detecting its language…</div>}      {voiceError && <div className="voice-error" role="status">{voiceError}</div>}
     </form>
     <div className="fine">Results come directly from your connected database.</div>
     </>}
