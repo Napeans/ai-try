@@ -366,7 +366,8 @@ app.post('/api/documents/upload', (req, res, next) => {
     res.json({
       ok: true,
       collection: pineconeIndexName,
-      files: prepared.map(file => ({ name: file.name, chunks: file.chunks.length })),
+      files: prepared.map(file => ({ id: file.id, name: file.name, chunks: file.chunks.length })),
+      uploadedAt,
       chunksAdded: totalChunks
     });
   } catch (err) {
@@ -374,6 +375,52 @@ app.post('/api/documents/upload', (req, res, next) => {
     setTimeout(() => uploadJobs.delete(jobId), 60000).unref();
     console.error('Document upload failed:', err.message);
     res.status(500).json({ error: err.message || 'Could not save documents to Pinecone.' });
+  }
+});
+app.get('/api/documents', async (_req, res) => {
+  try {
+    const namespacePath = `/namespaces/${encodeURIComponent(pineconeNamespace)}/documents/fetch`;
+    const chunks = [];
+    let paginationToken;
+    do {
+      const page = await pineconeData(namespacePath, {
+        filter: { fileId: { $exists: true } },
+        include_fields: ['fileId', 'filename', 'chunkIndex', 'uploadedAt'],
+        limit: 1000,
+        ...(paginationToken ? { pagination_token: paginationToken } : {})
+      });
+      chunks.push(...Object.values(page.documents || {}));
+      paginationToken = page.pagination?.next;
+    } while (paginationToken);
+
+    const byFile = new Map();
+    for (const chunk of chunks) {
+      if (!chunk.fileId) continue;
+      const file = byFile.get(chunk.fileId) || {
+        fileId: chunk.fileId,
+        name: chunk.filename || 'Uploaded document',
+        chunks: 0,
+        uploadedAt: chunk.uploadedAt || null
+      };
+      file.chunks += 1;
+      if (chunk.uploadedAt && (!file.uploadedAt || chunk.uploadedAt < file.uploadedAt)) file.uploadedAt = chunk.uploadedAt;
+      byFile.set(chunk.fileId, file);
+    }
+    res.json({ documents: [...byFile.values()].sort((a, b) => String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || ''))) });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Could not load uploaded documents from Pinecone.' });
+  }
+});
+
+app.delete('/api/documents/:fileId', async (req, res) => {
+  const fileId = String(req.params.fileId || '');
+  if (!/^[0-9a-f-]{36}$/i.test(fileId)) return res.status(400).json({ error: 'Invalid document ID.' });
+  try {
+    const namespacePath = `/namespaces/${encodeURIComponent(pineconeNamespace)}/documents/delete`;
+    const result = await pineconeData(namespacePath, { filter: { fileId: { $eq: fileId } } });
+    res.json({ ok: true, deleted: result.matched_records || 0 });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Could not delete the document from Pinecone.' });
   }
 });
 app.get('/api/chat/progress/:id', (req, res) => {

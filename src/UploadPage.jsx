@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 const acceptedTypes = '.pdf,.docx,.txt,.md';
 
@@ -13,10 +13,46 @@ export default function UploadPage({ vectorHealth }) {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [result, setResult] = useState(null);
+  const [documents, setDocuments] = useState([]);
+  const [documentsLoading, setDocumentsLoading] = useState(true);
+  const [documentsError, setDocumentsError] = useState('');
+  const [deletingId, setDeletingId] = useState(null);
   const inputRef = useRef(null);
   const requestRef = useRef(null);
   const pollRef = useRef(null);
 
+  async function loadDocuments() {
+    setDocumentsLoading(true);
+    setDocumentsError('');
+    try {
+      const response = await fetch('/api/documents');
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not load uploaded documents.');
+      setDocuments(data.documents || []);
+    } catch (err) {
+      setDocumentsError(err.message || 'Could not load uploaded documents.');
+    } finally {
+      setDocumentsLoading(false);
+    }
+  }
+
+  useEffect(() => { loadDocuments(); }, []);
+
+  async function deleteDocument(document) {
+    if (!window.confirm(`Delete "${document.name}" and its ${document.chunks} searchable chunks?`)) return;
+    setDeletingId(document.fileId);
+    setDocumentsError('');
+    try {
+      const response = await fetch(`/api/documents/${encodeURIComponent(document.fileId)}`, { method: 'DELETE' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not delete the document.');
+      setDocuments(current => current.filter(item => item.fileId !== document.fileId));
+    } catch (err) {
+      setDocumentsError(err.message || 'Could not delete the document.');
+    } finally {
+      setDeletingId(null);
+    }
+  }
   function chooseFiles(fileList) {
     setFiles(Array.from(fileList || []));
     setResult(null);
@@ -74,6 +110,11 @@ export default function UploadPage({ vectorHealth }) {
         ? { ok: true, text: `Saved ${data.files.length} document${data.files.length === 1 ? '' : 's'} as ${data.chunksAdded} searchable chunks in “${data.collection}”.` }
         : { ok: false, text: data.error || 'Could not save the documents.' });
       if (ok) {
+        setDocuments(current => {
+          const updated = new Map(current.map(document => [document.fileId, document]));
+          for (const file of data.files || []) updated.set(file.id, { fileId: file.id, name: file.name, chunks: file.chunks, uploadedAt: data.uploadedAt });
+          return [...updated.values()].sort((a, b) => String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || '')));
+        });
         setFiles([]);
         if (inputRef.current) inputRef.current.value = '';
       }
@@ -122,6 +163,19 @@ export default function UploadPage({ vectorHealth }) {
       <div className="upload-actions"><p>Text is extracted and split into overlapping chunks before it is stored.</p><button className="send upload-button" disabled={!files.length || busy || vectorHealth.state !== 'ok'}>{busy ? 'Uploading and indexing…' : 'Upload documents'}</button></div>
     </form>
 
+    <section className="documents-card" aria-labelledby="uploaded-documents-heading">
+      <div className="documents-heading">
+        <div><h3 id="uploaded-documents-heading">Uploaded documents</h3><p>Review indexed files or remove a document and its chunks.</p></div>
+        <button type="button" className="documents-refresh" onClick={loadDocuments} disabled={documentsLoading}>{documentsLoading ? 'Refreshing…' : 'Refresh'}</button>
+      </div>
+      {documentsError && <div className="documents-error" role="status">{documentsError}</div>}
+      {documentsLoading ? <p className="documents-empty">Loading documents…</p> : documents.length === 0 ? <p className="documents-empty">No uploaded documents yet.</p> : <div className="documents-list">
+        {documents.map(document => <div className="document-item" key={document.fileId}>
+          <div className="document-info"><strong title={document.name}>{document.name}</strong><span>{document.chunks} searchable {document.chunks === 1 ? 'chunk' : 'chunks'}{document.uploadedAt ? ` · ${new Date(document.uploadedAt).toLocaleDateString()}` : ''}</span></div>
+          <button type="button" className="document-delete" onClick={() => deleteDocument(document)} disabled={Boolean(deletingId) || busy}>{deletingId === document.fileId ? 'Deleting…' : 'Delete'}</button>
+        </div>)}
+      </div>}
+    </section>
     <div className="upload-note"><strong>Where it goes</strong><span>Documents are stored in the <code>{vectorHealth.collection || 'uploaded-documents'}</code> Pinecone index. Scanned PDFs need OCR before upload.</span></div>
   </section>;
 }
