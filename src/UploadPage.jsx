@@ -133,7 +133,8 @@ export default function UploadPage({ vectorHealth }) {
 
   return <section className="upload-page">
     <div className="upload-heading">
-      <div><p className="eyebrow">KNOWLEDGE BASE</p><h2>Upload documents</h2><p className="upload-lead">Add files to Pinecone so their text can be searched by meaning.</p></div>
+      <div><p className="eyebrow">KNOWLEDGE BASE</p><h2>Upload documents</h2>
+      </div>
       <div className={`vector-badge ${vectorHealth.state}`}><span className={`dot ${vectorHealth.state === 'ok' ? 'ok' : ''}`} />{vectorHealth.state === 'checking' ? 'Checking ' : vectorHealth.state === 'ok' ? ` ready · ${vectorHealth.collection}` : 'Pinecone unavailable'}</div>
     </div>
 
