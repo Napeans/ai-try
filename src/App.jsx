@@ -24,6 +24,11 @@ export default function App() {
   const [question, setQuestion] = useState('');
   const [busy, setBusy] = useState(false);
   const [chatPhase, setChatPhase] = useState('documents');
+  const [recording, setRecording] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
+  const recognitionRef = useRef(null);
+  const voiceTranscriptRef = useRef('');
+  const voiceBaseRef = useRef('');
   const chatProgressRef = useRef(null);
   const [health, setHealth] = useState({ state: 'checking', model: '' });
   const [vectorHealth, setVectorHealth] = useState({ state: 'checking', collection: '' });
@@ -50,9 +55,49 @@ export default function App() {
   }, []);
   useEffect(() => { if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight; }, [messages, busy]);
 
-  async function submit(event) {
+  function startVoiceSearch() {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setVoiceError('Voice search is not supported by this browser. Try Chrome or Edge.');
+      return;
+    }
+    setVoiceError('');
+    voiceBaseRef.current = question.trim();
+    voiceTranscriptRef.current = '';
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'en-US';
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    recognition.onstart = () => setRecording(true);
+    recognition.onresult = event => {
+      voiceTranscriptRef.current = Array.from(event.results).map(result => result[0].transcript).join(' ').trim();
+      const combined = [voiceBaseRef.current, voiceTranscriptRef.current].filter(Boolean).join(' ');
+      setQuestion(combined);
+    };
+    recognition.onerror = event => {
+      const message = event.error === 'not-allowed' || event.error === 'service-not-allowed'
+        ? 'Microphone access was blocked. Allow microphone access in your browser and try again.'
+        : event.error === 'no-speech' ? 'No speech was detected. Try again.' : 'Voice search could not start. Try again.';
+      setVoiceError(message);
+    };
+    recognition.onend = () => {
+      setRecording(false);
+      recognitionRef.current = null;
+      const combined = [voiceBaseRef.current, voiceTranscriptRef.current].filter(Boolean).join(' ').trim();
+      if (combined) submit({ preventDefault() {} }, combined);
+      else if (!voiceError) setVoiceError('No speech was detected. Try again.');
+    };
+    recognitionRef.current = recognition;
+    try { recognition.start(); }
+    catch { setRecording(false); recognitionRef.current = null; setVoiceError('Voice search could not start. Try again.'); }
+  }
+
+  useEffect(() => () => recognitionRef.current?.stop(), []);
+
+  async function submit(event, spokenText) {
     event.preventDefault();
-    const message = question.trim();
+    const message = String(spokenText ?? question).trim();
     if (!message || busy) return;
     setMessages(current => [...current, { kind: 'user', text: message }]);
     setQuestion('');
@@ -115,7 +160,10 @@ export default function App() {
     </section>
     <form className="composer" onSubmit={submit}>
       <input ref={inputRef} value={question} onChange={event => setQuestion(event.target.value)} autoComplete="off" placeholder="Ask a question about your data…" maxLength={2000} aria-label="Question" />
+      <button type="button" className={`voice-button${recording ? ' recording' : ''}`} onClick={() => recording ? recognitionRef.current?.stop() : startVoiceSearch()} disabled={busy} aria-label={recording ? 'Stop voice recording' : 'Start voice search'} aria-pressed={recording} title={recording ? 'Stop recording' : 'Search by voice'}>{recording ? '■' : '🎙'}</button>
       <button className="send" disabled={busy || !question.trim()}>{busy ? 'Sending…' : 'Send'}</button>
+      {recording && <div className="voice-status" role="status">Listening… speak your question.</div>}
+      {voiceError && <div className="voice-error" role="status">{voiceError}</div>}
     </form>
     <div className="fine">Results come directly from your connected database.</div>
     </>}
