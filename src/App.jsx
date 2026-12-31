@@ -150,7 +150,7 @@ export default function App() {
       {busy && <div className="msg bot chat-progress" role="status" aria-live="polite">
         <span className="chat-spinner" aria-hidden="true" />
         <div>
-          <strong>{chatPhase === 'documents' ? 'Searching uploaded documents' : chatPhase === 'database' ? 'Checking the database' : chatPhase === 'generating' ? 'Preparing your answer' : 'Working…'}</strong>
+          <strong>{chatPhase === 'translating' ? 'Translating your question' : chatPhase === 'documents' ? 'Searching uploaded documents' : chatPhase === 'database' ? 'Checking the database' : chatPhase === 'generating' ? 'Preparing your answer' : 'Working…'}</strong>
           <div className="chat-progress-steps">
             <span className={chatPhase === 'documents' ? 'active' : 'done'}>Documents</span>
             <span className={chatPhase === 'database' ? 'active' : ['generating', 'complete'].includes(chatPhase) ? 'done' : ''}>Database</span>

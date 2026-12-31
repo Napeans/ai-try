@@ -104,6 +104,18 @@ async function askOllama(prompt, format) {
   return data.response || '';
 }
 
+async function translateQuestionToEnglish(question, language) {
+  const raw = await askOllama(
+    `Translate this ${language} search question into concise English. Preserve names, dates, identifiers, and the user's intent. Do not answer it. Return JSON only: {"english":"..."}.\nQUESTION: ${question}`,
+    { type: 'object', properties: { english: { type: 'string' } }, required: ['english'] }
+  );
+  try {
+    const translated = JSON.parse(raw).english;
+    return typeof translated === 'string' && translated.trim() ? translated.trim() : question;
+  } catch {
+    return question;
+  }
+}
 async function getSchema(db) {
   const result = await db.request().query(`
     SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE
@@ -117,10 +129,10 @@ function quoteIdentifier(value) {
   return `[${String(value).replace(/]/g, ']]')}]`;
 }
 
-function makeDateCountQuery(question, schema) {
-  if (!/\bcount\b/i.test(question) || !/\bdate[\s-]*wise\b/i.test(question)) return null;
+function makeDateCountQuery(searchQuestion, schema) {
+  if (!/\bcount\b/i.test(searchQuestion) || !/\bdate[\s-]*wise\b/i.test(searchQuestion)) return null;
   const tables = [...new Map(schema.map(c => [`${c.TABLE_SCHEMA}.${c.TABLE_NAME}`.toLowerCase(), { schema: c.TABLE_SCHEMA, table: c.TABLE_NAME }])).values()];
-  const q = question.toLowerCase();
+  const q = searchQuestion.toLowerCase();
   const matches = tables.filter(t => q.includes(t.table.toLowerCase()));
   if (!matches.length) return null;
   const selected = matches.sort((a, b) => b.table.length - a.table.length)[0];
@@ -164,14 +176,14 @@ function rankTablesByWords(question, catalog) {
   return scored.filter(x => x.score > 0).slice(0, 3).map(x => x.table);
 }
 
-async function getRelevantSchema(question, schema) {
+async function getRelevantSchema(searchQuestion, schema) {
   const catalog = getTableCatalog(schema);
-  const loweredQuestion = question.toLowerCase();
+  const loweredQuestion = searchQuestion.toLowerCase();
   const named = catalog.filter(t => loweredQuestion.includes(t.table.toLowerCase()));
   if (named.length) return schema.filter(c => named.some(t => t.schema === c.TABLE_SCHEMA && t.table === c.TABLE_NAME));
 
   const tableList = catalog.map(t => t.catalog).join('\n');
-  const prompt = `Choose up to 3 SQL Server tables that best contain the information requested. Return only JSON: {"tables":["schema.table"]}. Use exact names from the catalog. If unsure, choose the closest tables based on their columns.\nQUESTION: ${question}\nTABLES:\n${tableList}`;
+  const prompt = `Choose up to 3 SQL Server tables that best contain the information requested. Return only JSON: {"tables":["schema.table"]}. Use exact names from the catalog. If unsure, choose the closest tables based on their columns.\nQUESTION: ${searchQuestion}\nTABLES:\n${tableList}`;
   try {
     const raw = await askOllama(prompt, { type: 'object', properties: { tables: { type: 'array', items: { type: 'string' } } }, required: ['tables'] });
     const parsed = JSON.parse(raw);
@@ -180,7 +192,7 @@ async function getRelevantSchema(question, schema) {
   } catch (err) {
     console.warn('Table selection fallback:', err.message);
   }
-  const ranked = rankTablesByWords(question, catalog);
+  const ranked = rankTablesByWords(searchQuestion, catalog);
   if (ranked.length) return schema.filter(c => ranked.some(t => t.schema === c.TABLE_SCHEMA && t.table === c.TABLE_NAME));
   return schema;
 }
@@ -340,35 +352,47 @@ app.post('/api/chat', async (req, res) => {
   let sqlStatement = null;
   let rows = [];
   let sqlError = '';
+  let searchQuestion = question;
+  if (responseLanguage !== 'English') {
+    chatJob.phase = 'translating';
+    try { searchQuestion = await translateQuestionToEnglish(question, responseLanguage); }
+    catch (err) { console.warn('Question translation unavailable:', err.message); }
+  }
 
   try {
     const collection = await chroma.getCollection({ name: chromaCollectionName, embeddingFunction: new DefaultEmbeddingFunction() });
-    const matches = await collection.query({ queryTexts: [question], nResults: 8 });
-    const docs = matches.documents?.[0] || [];
-    const metadatas = matches.metadatas?.[0] || [];
-    documentSources = docs.map((text, index) => ({ filename: metadatas[index]?.filename || 'uploaded document', text: String(text || '').trim() })).filter(source => source.text);
+    const queryTexts = [...new Set([searchQuestion, question])];
+    const matches = await collection.query({ queryTexts, nResults: 8 });
+    const docs = (matches.documents || []).flat();
+    const metadatas = (matches.metadatas || []).flat();
+    const uniqueSources = new Map();
+    docs.forEach((text, index) => {
+      const content = String(text || '').trim();
+      if (content && !uniqueSources.has(content)) uniqueSources.set(content, { filename: metadatas[index]?.filename || 'uploaded document', text: content });
+    });
+    documentSources = [...uniqueSources.values()];
   } catch (err) {
     if (!/not found|does not exist|404/i.test(err.message || '')) console.warn('Document search unavailable:', err.message);
   }
 
   chatJob.phase = 'database';
-  const wantsDatabase = /\b(database|sql|table|records?|rows?|MES|HMI|count|latest results)\b/i.test(question);
+  const wantsDatabase = /(database|sql|table|records?|rows?|MES|HMI|count|latest results)/i.test(question + ' ' + searchQuestion);
   if (!documentSources.length || wantsDatabase) {
   try {
     const db = await pool();
     const schema = await getSchema(db);
     if (schema.length) {
-      sqlStatement = makeDateCountQuery(question, schema);
+      sqlStatement = makeDateCountQuery(searchQuestion, schema);
       if (sqlStatement) {
         sqlStatement = validateReadOnlyQuery(sqlStatement);
         const result = await db.request().query(sqlStatement);
         rows = result.recordset;
       } else {
-        const relevantSchema = await getRelevantSchema(question, schema);
+        const relevantSchema = await getRelevantSchema(searchQuestion, schema);
         const schemaText = relevantSchema.map(c => `[${c.TABLE_SCHEMA}].[${c.TABLE_NAME}].[${c.COLUMN_NAME}] (${c.DATA_TYPE})`).join('\n');
         let queryError = '';
         for (let attempt = 0; attempt < 2; attempt++) {
-          const sqlPrompt = `You answer the user's database question by writing exactly one SQL Server SELECT query. Return only JSON with a string property sql. The value must start with SELECT, with no Markdown or explanation. Use only these available columns. Use the user's meaning to select the right fields and filters; do not require the user to name tables. Never modify data. Use TOP (100), maximum 500 rows. Do not use comments or semicolons. For date-wise counts, group by CONVERT(date, the date/logdate column), return date and COUNT_BIG(*), ordered by date. If the schema cannot answer the request, return {"sql":""}.\nQUESTION: ${question}\nAVAILABLE SCHEMA:\n${schemaText}${queryError ? `\nPREVIOUS QUERY ERROR: ${queryError}\nRevise the query to fix this error.` : ''}`;
+          const sqlPrompt = `You answer the user's database question by writing exactly one SQL Server SELECT query. Return only JSON with a string property sql. The value must start with SELECT, with no Markdown or explanation. Use only these available columns. Use the user's meaning to select the right fields and filters; do not require the user to name tables. Never modify data. Use TOP (100), maximum 500 rows. Do not use comments or semicolons. For date-wise counts, group by CONVERT(date, the date/logdate column), return date and COUNT_BIG(*), ordered by date. If the schema cannot answer the request, return {"sql":""}.\nQUESTION: ${searchQuestion}\nAVAILABLE SCHEMA:\n${schemaText}${queryError ? `\nPREVIOUS QUERY ERROR: ${queryError}\nRevise the query to fix this error.` : ''}`;
           const generated = await askOllama(sqlPrompt, { type: 'object', properties: { sql: { type: 'string' } }, required: ['sql'] });
           const candidate = extractSql(generated);
           if (!candidate) break;
