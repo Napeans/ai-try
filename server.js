@@ -604,7 +604,7 @@ async function detectVoiceLanguage(transcript, transcriptionLanguageHint = '') {
     const raw = await askModel(
       `Classify the language actually spoken in this voice transcript. This application supports Tamil and English only. Return Tamil for Tamil speech, including code-switched Tamil-English or Tamil rendered with inaccurate Latin spellings; return English only for English speech. Do not trust the speech recognizer or statistical detector by itself. Tamil may be romanized or garbled; for example, "Enakka yathnay nártkel leave ulladu" and "Nirovandudthin kadan, yawalavu" are Tamil speech. The statistical detector returned "${francCode}" and the speech recognizer reported "${transcriptionLanguageHint || 'unknown'}"; either may be wrong. Return only JSON: {"language":"Tamil"} or {"language":"English"}.\nTRANSCRIPT: ${transcript}`,
       { type: 'object', properties: { language: { type: 'string', enum: ['Tamil', 'English'] } }, required: ['language'] },
-      80
+      512
     );
     const detected = JSON.parse(raw).language;
     if (detected === 'Tamil' || detected === 'English') return detected;
@@ -640,7 +640,7 @@ async function detectResponseLanguage(question, languageHint) {
       const raw = await askModel(
         `Identify the language the user is asking in. Recognize Tamil and Hindi written in native scripts or phonetically with Latin letters, including inaccurate speech-recognition spellings and mixed-language speech. "Enakka yathnay nártkel leave ulladu" and "Nirovandudthin kadan, yawalavu" are Tamil; "enakku", "enna", "epdi", "eppadi", "irukku", and "solunga" are common Tamil transliterations. Hindi examples include "kaise", "kya", "hai", and "batao". The statistical detector returned "${francCode}" and voice metadata guessed "${language || 'none'}"; these can be wrong, especially for transliterated Tamil. Classify the actual language, not the script or spelling alone. If the user mainly speaks English, choose English. Return only JSON: {"language":"Tamil"}, {"language":"Hindi"}, or {"language":"English"}. Do not answer or translate.\nQUESTION: ${question}`,
         { type: 'object', properties: { language: { type: 'string', enum: ['Tamil', 'Hindi', 'English'] } }, required: ['language'] },
-        80
+        512
       );
       const detected = JSON.parse(raw).language;
       if (['Tamil', 'Hindi', 'English'].includes(detected)) return detected;
