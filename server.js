@@ -545,27 +545,19 @@ app.post('/api/chat', async (req, res) => {
   try {
     const queryTexts = [...new Set([searchQuestion, question])];
     const namespacePath = `/namespaces/${encodeURIComponent(pineconeNamespace)}/documents/search`;
-    const searchRequests = queryTexts.map(query => pineconeData(namespacePath, {
+    const results = await Promise.all(queryTexts.map(query => pineconeData(namespacePath, {
       top_k: 8,
       score_by: [{ type: 'embed', fields: ['chunk_text'], query }],
       include_fields: ['chunk_text', 'filename', 'fileId', 'chunkIndex', 'uploadedAt', 'expiresAt', 'approved', 'accessRole']
-    }));
-    if (userRole !== 'management') {
-      searchRequests.push(...queryTexts.map(query => pineconeData(namespacePath, {
-        top_k: 8,
-        filter: { accessRole: { $eq: 'management' } },
-        score_by: [{ type: 'embed', fields: ['chunk_text'], query }],
-        include_fields: ['chunk_text', 'filename', 'fileId', 'chunkIndex', 'uploadedAt', 'expiresAt', 'approved', 'accessRole']
-      })));
-    }
-    const results = await Promise.all(searchRequests);
+    })));
     const uniqueSources = new Map();
     let hasUnauthorizedMatch = false;
     for (const match of results.flatMap(result => result.matches || [])) {
       const content = String(match.chunk_text || '').trim();
       const expiryTime = match.expiresAt ? Date.parse(match.expiresAt) : Infinity;
       if (!content || match.approved !== true || expiryTime <= Date.now()) continue;
-      if (match.accessRole === 'management' && userRole !== 'management') {
+      const relevance = Number(match.score || 0);
+      if (match.accessRole === 'management' && userRole !== 'management' && relevance >= 0.6) {
         hasUnauthorizedMatch = true;
         continue;
       }
