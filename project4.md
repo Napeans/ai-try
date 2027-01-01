@@ -65,7 +65,7 @@ Open `http://localhost:3000`. Express serves the built frontend from `dist/`.
 
 ## Document uploads
 
-Upload PDF, DOCX, TXT, or Markdown files. Each file can be up to 10 MB, with up to 10 files per upload. The server extracts text, splits it into overlapping chunks, and indexes those chunks in the configured Pinecone index and namespace. Documents can be assigned an optional expiration date and made available to all roles or Management only. New documents require Admin approval before they are available to chat.
+Upload PDF, DOCX, TXT, or Markdown files. Each file can be up to 10 MB, with up to 10 files per upload. The server extracts text, splits it into overlapping chunks, and indexes those chunks in the configured Pinecone index and namespace. Documents can be assigned an optional expiration date and made available to all roles or Management only. New documents require Admin approval before they are available to chat. Admin and Management roles can retrieve Management-only documents; User role searches exclude them.
 
 ## API routes
 

@@ -589,24 +589,15 @@ app.post('/api/chat', async (req, res) => {
       include_fields: ['chunk_text', 'filename', 'fileId', 'chunkIndex', 'uploadedAt', 'expiresAt', 'approved', 'accessRole']
     })));
     const uniqueSources = new Map();
-    let hasUnauthorizedMatch = false;
     for (const match of results.flatMap(result => result.matches || [])) {
       const content = String(match.chunk_text || '').trim();
       const expiryTime = match.expiresAt ? Date.parse(match.expiresAt) : Infinity;
       if (!content || match.approved !== true || expiryTime <= Date.now()) continue;
       const relevance = Number(match.score || 0);
-      if (match.accessRole === 'management' && userRole !== 'management' && relevance >= 0.6) {
-        hasUnauthorizedMatch = true;
-        continue;
-      }
+      if (match.accessRole === 'management' && !['admin', 'management'].includes(userRole)) continue;
       if (!uniqueSources.has(content)) uniqueSources.set(content, { filename: match.filename || 'uploaded document', text: content, score: relevance });
     }
     documentSources = [...uniqueSources.values()].sort((a, b) => b.score - a.score).slice(0, 4);
-    if (hasUnauthorizedMatch) {
-      chatJob.phase = 'complete';
-      setTimeout(() => chatJobs.delete(jobId), 60000).unref();
-      return res.status(403).json({ error: 'Unauthorized: this document is available to management only.' });
-    }
   } catch (err) {
     if (!/not found|does not exist|404/i.test(err.message || '')) console.warn('Document search unavailable:', err.message);
   }
