@@ -182,6 +182,18 @@ async function translateQuestionToEnglish(question, language) {
     return question;
   }
 }
+async function convertTamilTranscriptToScript(transcript) {
+  const raw = await askModel(
+    `Convert this Tamil speech-recognition transcript into Tamil script. It may be written with Latin letters or contain badly recognized Tamil spellings. Correct only clear Tamil speech-recognition errors; preserve the speaker's meaning, names, numbers, and any English words. Do not translate it into English and do not answer it. Return JSON only: {"tamil":"..."}.\nTRANSCRIPT: ${transcript}`,
+    { type: 'object', properties: { tamil: { type: 'string' } }, required: ['tamil'] },
+    200
+  );
+  const converted = JSON.parse(raw).tamil;
+  if (typeof converted !== 'string' || !converted.trim() || !/[\u0B80-\u0BFF]/u.test(converted)) {
+    throw new Error('Tamil transcript conversion did not return Tamil script.');
+  }
+  return converted.trim();
+}
 async function getSchema(db) {
   const result = await db.request().query(`
     SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE
@@ -309,6 +321,7 @@ app.post('/api/audio/transcribe', (req, res, next) => {
     form.append('file', new Blob([req.file.buffer], { type: req.file.mimetype || 'audio/webm' }), req.file.originalname || 'voice.webm');
     form.append('model', 'whisper-large-v3-turbo');
     form.append('response_format', 'verbose_json');
+    form.append('prompt', 'The speaker is speaking either Tamil or English. Identify the language actually spoken. For Tamil speech, transcribe the Tamil words in Tamil script and do not translate them into English. A phrase like "Nirovandudthin kadan, yawalavu" is Tamil; render it as "நிறுவனத்தின் கடன் எவ்வளவு?". Keep English words in English when the speaker code-switches.');
     const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
       method: 'POST',
       headers: { authorization: `Bearer ${groqApiKey}` },
@@ -317,7 +330,50 @@ app.post('/api/audio/transcribe', (req, res, next) => {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(`Groq transcription returned HTTP ${response.status}: ${data.error?.message || data.message || 'Transcription failed.'}`);
-    res.json({ text: String(data.text || '').trim(), language: String(data.language || '').toLowerCase() });
+    let transcript = String(data.text || '').trim();
+    // Do not trust Whisper's language label on short or noisy clips. Voice input
+    // supports Tamil and English, so classify only those two languages.
+    const responseLanguage = await detectVoiceLanguage(transcript);
+
+    // Whisper sometimes recognizes Tamil words but writes them in Latin letters.
+    // Re-run those clips with Tamil selected so the transcript and downstream search
+    // use Tamil text consistently.
+    const transcriptionLanguage = responseLanguage === 'Tamil' ? 'ta' : '';
+    const hasNativeScript = responseLanguage === 'Tamil'
+      ? /[\u0B80-\u0BFF]/u.test(transcript)
+      : true;
+    if (transcriptionLanguage && !hasNativeScript) {
+      try {
+        const retryForm = new FormData();
+        retryForm.append('file', new Blob([req.file.buffer], { type: req.file.mimetype || 'audio/webm' }), req.file.originalname || 'voice.webm');
+        retryForm.append('model', 'whisper-large-v3-turbo');
+        retryForm.append('response_format', 'verbose_json');
+        retryForm.append('language', transcriptionLanguage);
+        retryForm.append('prompt', 'Transcribe the Tamil speech in Tamil script. For example, "Nirovandudthin kadan, yawalavu" means "நிறுவனத்தின் கடன் எவ்வளவு?". Keep English words in English when the speaker code-switches.');
+        const retryResponse = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${groqApiKey}` },
+          body: retryForm,
+          signal: AbortSignal.timeout(aiTimeoutMs)
+        });
+        const retryData = await retryResponse.json().catch(() => ({}));
+        if (retryResponse.ok && String(retryData.text || '').trim()) {
+          transcript = String(retryData.text).trim();
+        } else if (!retryResponse.ok) {
+          console.warn('Native-script transcription retry failed:', retryData.error?.message || retryResponse.status);
+        }
+      } catch (retryError) {
+        console.warn('Native-script transcription retry failed:', retryError.message);
+      }
+    }
+    if (responseLanguage === 'Tamil' && !/[\u0B80-\u0BFF]/u.test(transcript)) {
+      try {
+        transcript = await convertTamilTranscriptToScript(transcript);
+      } catch (conversionError) {
+        console.warn('Tamil transcript conversion unavailable:', conversionError.message);
+      }
+    }
+    res.json({ text: transcript, language: responseLanguage === 'Tamil' ? 'tamil' : 'english' });
   } catch (err) {
     console.error('Voice transcription failed:', err.message);
     res.status(500).json({ error: err.message || 'Could not transcribe the recording.' });
@@ -511,16 +567,57 @@ app.get('/api/chat/progress/:id', (req, res) => {
   if (!job) return res.status(404).json({ error: 'Chat progress not found.' });
   res.json({ phase: job.phase });
 });
+async function detectVoiceLanguage(transcript) {
+  if (/[\u0B80-\u0BFF]/u.test(transcript)) return 'Tamil';
+  const normalized = transcript.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const tamilHints = [
+    /\benak(?:ku|ka)\b/i,
+    /\b(?:ethanai|yathanai|yathnay|evvalavu|evalavu|yawalavu|yavvalavu)\b/i,
+    /\b(?:kadan|kadana|kadanai)\b/i,
+    /\b(?:naat?k(?:al|el)|nat?k(?:al|el))\b/i,
+    /\b(?:ulladu|ulladhu|ullathu|irukku|iruka)\b/i,
+    /\b(?:solunga|sollunga|venum|illa|illai|eppadi|epdi)\b/i
+  ];
+  if (tamilHints.filter(pattern => pattern.test(normalized)).length >= 2) return 'Tamil';
+  if (!/[a-z]/i.test(transcript)) return 'English';
+
+  try {
+    const raw = await askModel(
+      `Classify the language actually spoken in this voice transcript. This application supports Tamil and English only. Return Tamil if the speaker is speaking Tamil, including code-switched Tamil-English or Tamil badly rendered by speech recognition. Return English only if the speaker is speaking English. Do not classify by the transcription service's spelling alone. Tamil may be romanized or garbled; for example, "Enakka yathnay nártkel leave ulladu" is Tamil, and "Nýrúnin þýrkki, jafðalafu kallan, úlluðu" is a known misrecognition of Tamil speech. Return only JSON: {"language":"Tamil"} or {"language":"English"}.\nTRANSCRIPT: ${transcript}`,
+      { type: 'object', properties: { language: { type: 'string', enum: ['Tamil', 'English'] } }, required: ['language'] },
+      80
+    );
+    const detected = JSON.parse(raw).language;
+    if (detected === 'Tamil' || detected === 'English') return detected;
+  } catch (err) {
+    console.warn('Voice language detection unavailable:', err.message);
+  }
+  return 'English';
+}
+
 async function detectResponseLanguage(question, languageHint) {
   const language = String(languageHint || '').toLowerCase();
   if (language.startsWith('ta') || language.includes('tamil') || /[\u0B80-\u0BFF]/u.test(question)) return 'Tamil';
   if (language.startsWith('hi') || language.includes('hindi') || /[\u0900-\u097F]/u.test(question)) return 'Hindi';
+  const normalizedQuestion = question.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const tamilTransliterationHints = [
+    /\b(?:enak(?:ku|ka)|ennaku|ungal(?:ukku)?|unga)\b/i,
+    /\b(?:ethanai|yethanai|yathanai|yathnay|evlo|evvalavu|evalavu|yawalavu|yavvalavu)\b/i,
+    /\b(?:kadan|kadana|kadanai)\b/i,
+    /\b(?:naat?k(?:al|el)|nat?k(?:al|el))\b/i,
+    /\b(?:ulladu|ulladhu|ullathu|irukku|iruka|irukkirathu)\b/i,
+    /\b(?:solunga|sollunga|sollu|venum|venuma|illa|illai|eppadi|epdi|enna|ennanga)\b/i
+  ];
+  const tamilHintCount = tamilTransliterationHints.filter(pattern => pattern.test(normalizedQuestion)).length;
+  if (tamilHintCount >= 2) return 'Tamil';
   const romanizedHindiTamil = /\b(?:enna|epdi|eppadi|irukku|illa|illai|solunga|venum|enna|kaise|kya|kyun|kyu|hai|hain|nahi|nahin|mujhe|mera|meri|batao|bataiye|karo|karna)\b/i.test(question);
-  // Only call the model when Latin-script wording looks like romanized Hindi or Tamil.
-  if (romanizedHindiTamil && /[a-z]/i.test(question)) {
+  // Voice transcription metadata can incorrectly label romanized Tamil as English.
+  // Ask the language classifier to inspect every Latin-script voice transcript.
+  const shouldAskModel = /[a-z]/i.test(question) && (Boolean(languageHint) || tamilHintCount > 0 || romanizedHindiTamil);
+  if (shouldAskModel) {
     try {
       const raw = await askModel(
-        `Identify the language the user is asking in. Recognize Tamil and Hindi written either in their native scripts or phonetically with Latin letters (for example, "enna" / "epdi" for Tamil and "kaise" / "kya" for Hindi). If it is mainly English, choose English. Return only JSON: {"language":"Tamil"}, {"language":"Hindi"}, or {"language":"English"}. Do not answer or translate the question.\nQUESTION: ${question}`,
+        `Identify the language the user is asking in. Recognize Tamil and Hindi written either in their native scripts or phonetically with Latin letters, including very inaccurate speech-recognition spellings and mixed-language speech. For example, "Enakka yathnay nártkel leave ulladu" is Tamil ("How many leave days do I have?"). If a voice transcript looks like unrelated accented Latin text, consider whether it is a badly recognized Tamil or Hindi utterance instead of trusting the spelling. Other Tamil examples include "enakku", "enna", "epdi", "eppadi", "irukku", and "solunga"; Hindi examples include "kaise", "kya", "hai", and "batao". The audio path is asking for response-language detection; a speech transcription service guessed ${language || 'no language'}, which may be wrong. Classify the actual spoken words. If it is mainly English, choose English. Return only JSON: {"language":"Tamil"}, {"language":"Hindi"}, or {"language":"English"}. Do not answer or translate the question.\nQUESTION: ${question}`,
         { type: 'object', properties: { language: { type: 'string', enum: ['Tamil', 'Hindi', 'English'] } }, required: ['language'] },
         80
       );
@@ -558,6 +655,14 @@ app.post('/api/chat', async (req, res) => {
     if (err.status === 429) return res.status(429).json({ error: err.message });
     throw err;
   }
+  let displayQuestion = question;
+  if (responseLanguage === 'Tamil' && !/[\u0B80-\u0BFF]/u.test(question)) {
+    try {
+      displayQuestion = await convertTamilTranscriptToScript(question);
+    } catch (conversionError) {
+      console.warn('Tamil question conversion unavailable:', conversionError.message);
+    }
+  }
   const jobId = String(req.body?.jobId || '');
   const chatJob = { phase: 'documents' };
   if (jobId) chatJobs.set(jobId, chatJob);
@@ -566,10 +671,10 @@ app.post('/api/chat', async (req, res) => {
   let sqlStatement = null;
   let rows = [];
   let sqlError = '';
-  let searchQuestion = question;
+  let searchQuestion = displayQuestion;
   if (responseLanguage !== 'English') {
     chatJob.phase = 'translating';
-    try { searchQuestion = await translateQuestionToEnglish(question, responseLanguage); }
+    try { searchQuestion = await translateQuestionToEnglish(displayQuestion, responseLanguage); }
     catch (err) {
       if (err.status === 429) {
         chatJob.phase = 'failed';
@@ -581,7 +686,7 @@ app.post('/api/chat', async (req, res) => {
   }
 
   try {
-    const queryTexts = [...new Set([searchQuestion, question])];
+    const queryTexts = [...new Set([searchQuestion, displayQuestion])];
     const namespacePath = `/namespaces/${encodeURIComponent(pineconeNamespace)}/documents/search`;
     const results = await Promise.all(queryTexts.map(query => pineconeData(namespacePath, {
       top_k: 8,
@@ -603,7 +708,7 @@ app.post('/api/chat', async (req, res) => {
   }
 
   chatJob.phase = 'database';
-  const wantsDatabase = /(database|sql|table|records?|rows?|MES|HMI|count|latest results)/i.test(question + ' ' + searchQuestion);
+  const wantsDatabase = /(database|sql|table|records?|rows?|MES|HMI|count|latest results)/i.test(displayQuestion + ' ' + searchQuestion);
   if (!documentSources.length || wantsDatabase) {
   try {
     const db = await pool();
@@ -651,7 +756,10 @@ app.post('/api/chat', async (req, res) => {
   if (!documentSources.length && !sqlStatement) {
     chatJob.phase = 'complete';
     setTimeout(() => chatJobs.delete(jobId), 60000).unref();
-    return res.status(200).json({ answer: 'Information not found in the documents.', rows: [], sql: null });
+    const notFound = responseLanguage === 'Tamil'
+      ? 'ஆவணங்களில் தகவல் கிடைக்கவில்லை.'
+      : 'Information not found in the documents.';
+    return res.status(200).json({ question: displayQuestion, answer: notFound, rows: [], sql: null });
   }
 
   try {
@@ -661,19 +769,22 @@ app.post('/api/chat', async (req, res) => {
 ${documentText || '(No relevant excerpts found.)'}
 DATABASE ROWS (${rows.length} total, ${compactRows.length} shown):
 ${JSON.stringify(compactRows)}`;
-    const summaryPrompt = `Answer using only the context below. Don't invent details. If the answer is missing, say exactly "Information not found in the documents." Mention a source filename when available. Reply in ${responseLanguage}; keep it clear and concise.
+    const summaryPrompt = `Answer using only the context below. Don't invent details. If the answer is missing, say "Information not found in the documents." in English, or give the equivalent in ${responseLanguage}. Mention a source filename when available. Reply in ${responseLanguage}; keep it clear and concise.
 
 Context:
 ${context}
 
 Question:
-${question}
+${displayQuestion}
 
 Answer:`;
     const answer = await askModel(summaryPrompt, undefined, 800);
     chatJob.phase = 'complete';
     setTimeout(() => chatJobs.delete(jobId), 60000).unref();
-    res.json({ answer: normalizeAnswer(answer) || 'I could not form an answer from the available sources.', rows: rows.slice(0, 100), sql: sqlStatement });
+    const fallbackAnswer = responseLanguage === 'Tamil'
+      ? 'கிடைத்த தகவல்களின் அடிப்படையில் பதிலை உருவாக்க முடியவில்லை.'
+      : 'I could not form an answer from the available sources.';
+    res.json({ question: displayQuestion, answer: normalizeAnswer(answer) || fallbackAnswer, rows: rows.slice(0, 100), sql: sqlStatement });
   } catch (err) {
     chatJob.phase = 'failed';
     setTimeout(() => chatJobs.delete(jobId), 60000).unref();

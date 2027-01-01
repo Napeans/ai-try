@@ -214,7 +214,8 @@ export default function App() {
     event.preventDefault();
     const message = String(spokenText ?? question).trim();
     if (!message || busy) return;
-    setMessages(current => [...current, { kind: 'user', text: message }]);
+    const userMessageId = crypto.randomUUID();
+    setMessages(current => [...current, { id: userMessageId, kind: 'user', text: message }]);
     setQuestion('');
     setBusy(true);
     const jobId = crypto.randomUUID();
@@ -232,10 +233,15 @@ export default function App() {
       const data = await response.json().catch(() => ({
         error: `The chat server returned an unreadable response (HTTP ${response.status}). Please retry.`
       }));
-      setMessages(current => [...current, {
-        id: crypto.randomUUID(), kind: 'bot', text: data.answer || data.error || 'No response received.', animate: true,
-        error: !response.ok || Boolean(data.error), sql: data.sql, rows: data.rows
-      }]);
+      setMessages(current => [
+        ...current.map(item => item.id === userMessageId && typeof data.question === 'string'
+          ? { ...item, text: data.question }
+          : item),
+        {
+          id: crypto.randomUUID(), kind: 'bot', text: data.answer || data.error || 'No response received.', animate: true,
+          error: !response.ok || Boolean(data.error), sql: data.sql, rows: data.rows
+        }
+      ]);
     } catch {
       setMessages(current => [...current, { kind: 'bot', error: true, text: 'Could not reach the chat server. Make sure the app is running and try again.' }]);
     } finally {
