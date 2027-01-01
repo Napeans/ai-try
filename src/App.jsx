@@ -6,6 +6,28 @@ import './code-block.css';
 import './upload-layout.css';
 
 const examples = ['Show the latest results', 'How many records are there?', "Summarize today's data"];
+const roles = [
+  { id: 'admin', name: 'Admin', description: 'Manage documents and use chat', icon: '⚙' },
+  { id: 'management', name: 'Management', description: 'Review information and insights', icon: '▥' },
+  { id: 'user', name: 'User', description: 'Ask questions about your data', icon: '◉' }
+];
+
+function LoginPage({ onLogin }) {
+  const [selectedRole, setSelectedRole] = useState('user');
+  return <main className="login-shell">
+    <section className="login-card" aria-labelledby="login-title">
+      <div className="login-brand"><span className="login-mark" aria-hidden="true">⌕</span><span>Document Search</span></div>
+      <div className="login-intro"><p className="login-eyebrow">WELCOME</p><h1 id="login-title">Sign in to continue</h1><p>Choose your account type to open your workspace.</p></div>
+      <div className="role-list" role="radiogroup" aria-label="Account type">
+        {roles.map(role => <button key={role.id} type="button" role="radio" aria-checked={selectedRole === role.id} className={`role-option${selectedRole === role.id ? ' selected' : ''}`} onClick={() => setSelectedRole(role.id)}>
+          <span className="role-icon" aria-hidden="true">{role.icon}</span><span className="role-copy"><strong>{role.name}</strong><small>{role.description}</small></span><span className="role-check" aria-hidden="true">{selectedRole === role.id ? '✓' : ''}</span>
+        </button>)}
+      </div>
+      <button className="login-submit" type="button" onClick={() => onLogin(selectedRole)}>Continue as {roles.find(role => role.id === selectedRole)?.name}<span aria-hidden="true">→</span></button>
+      <p className="login-footnote">Your role determines which workspace you can access.</p>
+    </section>
+  </main>;
+}
 
 function ResultsTable({ rows }) {
   if (!rows?.length) return null;
@@ -60,6 +82,7 @@ function Message({ item, onTypingProgress, onTypingComplete }) {
 }
 
 export default function App() {
+  const [role, setRole] = useState(() => sessionStorage.getItem('document-search-role'));
   const [messages, setMessages] = useState([]);
   const [question, setQuestion] = useState('');
   const [busy, setBusy] = useState(false);
@@ -83,6 +106,19 @@ export default function App() {
   const finishCurrentAnimations = useCallback(() => {
     setMessages(current => current.map(item => item.animate ? { ...item, animate: false } : item));
   }, []);
+
+  function signIn(nextRole) {
+    sessionStorage.setItem('document-search-role', nextRole);
+    setRole(nextRole);
+  }
+
+  function signOut() {
+    sessionStorage.removeItem('document-search-role');
+    setRole(null);
+    setPage('chat');
+  }
+
+  const canUploadDocuments = role === 'admin' || role === 'management';
 
   const checkHealth = useCallback(async () => {
     try {
@@ -168,6 +204,8 @@ export default function App() {
     audioStreamRef.current?.getTracks().forEach(track => track.stop());
   }, []);
 
+  if (!role) return <LoginPage onLogin={signIn} />;
+
   async function submit(event, spokenText, detectedLanguage) {
     event.preventDefault();
     const message = String(spokenText ?? question).trim();
@@ -216,10 +254,11 @@ export default function App() {
       {/* <div className="status"><span className={`dot ${health.state === 'ok' ? 'ok' : ''}`} /><span>{health.state === 'checking' ? 'Checking connections…' : health.state === 'ok' ? `Connected · ${health.model}` : 'Database connection unavailable'}</span></div> */}
       <nav className="main-nav" aria-label="Main navigation">
         <button className={page === 'chat' ? 'active' : ''} onClick={() => setPage('chat')}>Chat</button>
-        <button className={page === 'upload' ? 'active' : ''} onClick={() => { finishCurrentAnimations(); setPage('upload'); }}>Upload documents</button>
+        {canUploadDocuments && <button className={page === 'upload' ? 'active' : ''} onClick={() => { finishCurrentAnimations(); setPage('upload'); }}>Upload documents</button>}
       </nav>
+      <div className="account-menu"><span className="account-role">{roles.find(item => item.id === role)?.name}</span><button type="button" onClick={signOut}>Sign out</button></div>
     </header>
-    {page === 'upload' ? <UploadPage vectorHealth={vectorHealth} /> : <>
+    {page === 'upload' ? <UploadPage vectorHealth={vectorHealth} role={role} /> : <>
     <section className="messages" ref={listRef} aria-live="polite">
       {!hasMessages && <div className="welcome"><div className="big" aria-hidden="true">◉</div><h2>What would you like to know?</h2><p>Ask a question in plain language. I’ll look up the matching records and explain what I find.</p><div className="examples">{examples.map(example => <button className="chip" key={example} onClick={() => { setQuestion(example); inputRef.current?.focus(); }}>{example}</button>)}</div></div>}
       {messages.map((item, index) => <Message item={item} key={item.id || index} onTypingProgress={scrollMessagesToBottom} onTypingComplete={id => {

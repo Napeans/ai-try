@@ -8,8 +8,9 @@ function formatSize(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-export default function UploadPage({ vectorHealth }) {
+export default function UploadPage({ vectorHealth, role }) {
   const [files, setFiles] = useState([]);
+  const [expiresOn, setExpiresOn] = useState('');
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [result, setResult] = useState(null);
@@ -17,6 +18,7 @@ export default function UploadPage({ vectorHealth }) {
   const [documentsLoading, setDocumentsLoading] = useState(true);
   const [documentsError, setDocumentsError] = useState('');
   const [deletingId, setDeletingId] = useState(null);
+  const [approvalId, setApprovalId] = useState(null);
   const inputRef = useRef(null);
   const requestRef = useRef(null);
   const pollRef = useRef(null);
@@ -53,6 +55,25 @@ export default function UploadPage({ vectorHealth }) {
       setDeletingId(null);
     }
   }
+
+  async function setDocumentApproval(document, approved) {
+    setApprovalId(document.fileId);
+    setDocumentsError('');
+    try {
+      const response = await fetch(`/api/documents/${encodeURIComponent(document.fileId)}/approval`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', 'x-user-role': role },
+        body: JSON.stringify({ approved })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not update document approval.');
+      setDocuments(current => current.map(item => item.fileId === document.fileId ? { ...item, approved } : item));
+    } catch (err) {
+      setDocumentsError(err.message || 'Could not update document approval.');
+    } finally {
+      setApprovalId(null);
+    }
+  }
   function chooseFiles(fileList) {
     setFiles(Array.from(fileList || []));
     setResult(null);
@@ -63,6 +84,7 @@ export default function UploadPage({ vectorHealth }) {
     if (!files.length || busy) return;
     const formData = new FormData();
     files.forEach(file => formData.append('files', file));
+    if (expiresOn) formData.append('expiresOn', expiresOn);
     const jobId = crypto.randomUUID();
     setBusy(true);
     setProgress({ percent: 0, phase: 'uploading' });
@@ -112,7 +134,7 @@ export default function UploadPage({ vectorHealth }) {
       if (ok) {
         setDocuments(current => {
           const updated = new Map(current.map(document => [document.fileId, document]));
-          for (const file of data.files || []) updated.set(file.id, { fileId: file.id, name: file.name, chunks: file.chunks, uploadedAt: data.uploadedAt });
+          for (const file of data.files || []) updated.set(file.id, { fileId: file.id, name: file.name, chunks: file.chunks, uploadedAt: data.uploadedAt, expiresAt: data.expiresAt, approved: false });
           return [...updated.values()].sort((a, b) => String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || '')));
         });
         setFiles([]);
@@ -146,6 +168,8 @@ export default function UploadPage({ vectorHealth }) {
         <input ref={inputRef} id="document-files" className="file-input" type="file" accept={acceptedTypes} multiple onChange={event => chooseFiles(event.target.files)} />
       </label>
 
+      <label className="expiry-field" htmlFor="document-expires-on"><span><strong>Expiration date</strong><small>Optional. After this date, the document will be excluded from chat results.</small></span><input id="document-expires-on" type="date" min={new Date().toISOString().slice(0, 10)} value={expiresOn} onChange={event => setExpiresOn(event.target.value)} /></label>
+
       {files.length > 0 && <div className="file-list" aria-live="polite">
         {files.map((file, index) => <div className="file-row" key={`${file.name}-${file.lastModified}-${index}`}><span className="file-type">{file.name.split('.').pop().toUpperCase()}</span><span className="file-name" title={file.name}>{file.name}</span><span className="file-size">{formatSize(file.size)}</span></div>)}
       </div>}
@@ -172,7 +196,9 @@ export default function UploadPage({ vectorHealth }) {
       {documentsError && <div className="documents-error" role="status">{documentsError}</div>}
       {documentsLoading ? <p className="documents-empty">Loading documents…</p> : documents.length === 0 ? <p className="documents-empty">No uploaded documents yet.</p> : <div className="documents-list">
         {documents.map(document => <div className="document-item" key={document.fileId}>
-          <div className="document-info"><strong title={document.name}>{document.name}</strong><span>{document.chunks} searchable {document.chunks === 1 ? 'chunk' : 'chunks'}{document.uploadedAt ? ` · ${new Date(document.uploadedAt).toLocaleDateString()}` : ''}</span></div>
+          <div className="document-info"><strong title={document.name}>{document.name}</strong><span>{document.chunks} searchable {document.chunks === 1 ? 'chunk' : 'chunks'}{document.uploadedAt ? ` · ${new Date(document.uploadedAt).toLocaleDateString()}` : ''}</span><span className="document-expiry">Expiration date: {document.expiresAt ? new Date(document.expiresAt).toLocaleDateString() : 'No expiration'}</span></div>
+          <span className={`approval-status${document.approved ? ' approved' : ''}`}>{document.approved ? 'Approved' : 'Pending approval'}</span>
+          {role === 'admin' && <button type="button" className={`document-approve${document.approved ? ' revoke' : ''}`} onClick={() => setDocumentApproval(document, !document.approved)} disabled={Boolean(approvalId) || busy}>{approvalId === document.fileId ? 'Saving…' : document.approved ? 'Revoke' : 'Approve'}</button>}
           <button type="button" className="document-delete" onClick={() => deleteDocument(document)} disabled={Boolean(deletingId) || busy}>{deletingId === document.fileId ? 'Deleting…' : 'Delete'}</button>
         </div>)}
       </div>}

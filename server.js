@@ -345,6 +345,16 @@ app.post('/api/documents/upload', (req, res, next) => {
   const files = req.files || [];
   if (!files.length) return res.status(400).json({ error: 'Choose at least one document to upload.' });
 
+  const expiresOn = String(req.body?.expiresOn || '').trim();
+  let expiresAt = null;
+  if (expiresOn) {
+    const parsedExpiration = new Date(`${expiresOn}T00:00:00.000Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiresOn) || Number.isNaN(parsedExpiration.getTime()) || parsedExpiration.toISOString().slice(0, 10) !== expiresOn) {
+      return res.status(400).json({ error: 'Choose a valid expiration date.' });
+    }
+    expiresAt = new Date(`${expiresOn}T23:59:59.999Z`).toISOString();
+  }
+
   try {
     const prepared = [];
     for (const file of files) {
@@ -367,7 +377,9 @@ app.post('/api/documents/upload', (req, res, next) => {
         filename: file.name,
         fileId: file.id,
         chunkIndex: index,
-        uploadedAt
+        uploadedAt,
+        approved: false,
+        ...(expiresAt ? { expiresAt } : {})
       }));
     }
 
@@ -397,6 +409,7 @@ app.post('/api/documents/upload', (req, res, next) => {
       collection: pineconeIndexName,
       files: prepared.map(file => ({ id: file.id, name: file.name, chunks: file.chunks.length })),
       uploadedAt,
+      expiresAt,
       chunksAdded: totalChunks
     });
   } catch (err) {
@@ -414,7 +427,7 @@ app.get('/api/documents', async (_req, res) => {
     do {
       const page = await pineconeData(namespacePath, {
         filter: { fileId: { $exists: true } },
-        include_fields: ['fileId', 'filename', 'chunkIndex', 'uploadedAt'],
+        include_fields: ['fileId', 'filename', 'chunkIndex', 'uploadedAt', 'expiresAt', 'approved'],
         limit: 1000,
         ...(paginationToken ? { pagination_token: paginationToken } : {})
       });
@@ -429,15 +442,43 @@ app.get('/api/documents', async (_req, res) => {
         fileId: chunk.fileId,
         name: chunk.filename || 'Uploaded document',
         chunks: 0,
-        uploadedAt: chunk.uploadedAt || null
+        uploadedAt: chunk.uploadedAt || null,
+        expiresAt: chunk.expiresAt || null,
+        approved: chunk.approved === true
       };
       file.chunks += 1;
       if (chunk.uploadedAt && (!file.uploadedAt || chunk.uploadedAt < file.uploadedAt)) file.uploadedAt = chunk.uploadedAt;
+      if (chunk.expiresAt) file.expiresAt = chunk.expiresAt;
+      if (chunk.approved !== true) file.approved = false;
       byFile.set(chunk.fileId, file);
     }
     res.json({ documents: [...byFile.values()].sort((a, b) => String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || ''))) });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Could not load uploaded documents from Pinecone.' });
+  }
+});
+
+app.patch('/api/documents/:fileId/approval', async (req, res) => {
+  if (req.get('x-user-role') !== 'admin') return res.status(403).json({ error: 'Only an admin can approve documents.' });
+  const fileId = String(req.params.fileId || '');
+  if (!/^[0-9a-f-]{36}$/i.test(fileId)) return res.status(400).json({ error: 'Invalid document ID.' });
+  if (typeof req.body?.approved !== 'boolean') return res.status(400).json({ error: 'Choose an approval status.' });
+  try {
+    const namespacePath = `/namespaces/${encodeURIComponent(pineconeNamespace)}/documents/fetch`;
+    const page = await pineconeData(namespacePath, {
+      filter: { fileId: { $eq: fileId } },
+      include_fields: ['fileId'],
+      limit: 10000
+    });
+    const ids = Object.keys(page.documents || {});
+    if (!ids.length) return res.status(404).json({ error: 'Document not found.' });
+    const updatePath = `/namespaces/${encodeURIComponent(pineconeNamespace)}/documents/update`;
+    for (let start = 0; start < ids.length; start += 1000) {
+      await pineconeData(updatePath, { documents: ids.slice(start, start + 1000).map(_id => ({ _id, approved: req.body.approved })) });
+    }
+    res.json({ ok: true, approved: req.body.approved });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Could not update document approval.' });
   }
 });
 
@@ -503,12 +544,13 @@ app.post('/api/chat', async (req, res) => {
     const results = await Promise.all(queryTexts.map(query => pineconeData(namespacePath, {
       top_k: 8,
       score_by: [{ type: 'embed', fields: ['chunk_text'], query }],
-      include_fields: ['chunk_text', 'filename', 'fileId', 'chunkIndex', 'uploadedAt']
+      include_fields: ['chunk_text', 'filename', 'fileId', 'chunkIndex', 'uploadedAt', 'expiresAt', 'approved']
     })));
     const uniqueSources = new Map();
     for (const match of results.flatMap(result => result.matches || [])) {
       const content = String(match.chunk_text || '').trim();
-      if (content && !uniqueSources.has(content)) uniqueSources.set(content, { filename: match.filename || 'uploaded document', text: content });
+      const expiryTime = match.expiresAt ? Date.parse(match.expiresAt) : Infinity;
+      if (content && match.approved === true && expiryTime > Date.now() && !uniqueSources.has(content)) uniqueSources.set(content, { filename: match.filename || 'uploaded document', text: content });
     }
     documentSources = [...uniqueSources.values()];
   } catch (err) {
