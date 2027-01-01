@@ -16,7 +16,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "mammoth": "^1.13.1",
-    "mssql": "^11.0.1",
+    "mssql": "12.8.9",
     "multer": "^2.5.0",
     "pdf-parse": "^1.1.4",
     "react": "^18.3.1",
@@ -25,8 +25,9 @@
     "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "^4.3.4",
+    "@vitejs/plugin-react": "5.2.0",
     "concurrently": "^9.1.2",
-    "vite": "^6.0.7"
+    "esbuild": "0.28.1",
+    "vite": "7.3.8"
   }
 }

@@ -111,8 +111,8 @@ function getDbConfig() {
     user: setting('DB_USER', 'sa'),
     password: setting('DB_PASSWORD', ''),
     options: {
-      encrypt: setting('DB_ENCRYPT', 'false') === 'true',
-      trustServerCertificate: setting('DB_TRUST_CERT', 'true') !== 'false',
+      encrypt: setting('DB_ENCRYPT', 'true') === 'true',
+      trustServerCertificate: setting('DB_TRUST_CERT', 'false') !== 'false',
       enableArithAbort: true
     },
     connectionTimeout: 10000,

@@ -269,14 +269,14 @@ export default function App() {
         setMessages(current => current.map(message => message.id === id ? { ...message, animate: false } : message));
       }} />)}
       {busy && <div className="msg bot chat-progress" role="status" aria-live="polite">
-        <span className="chat-spinner" aria-hidden="true" />
         <div>
-          <strong>{chatPhase === 'translating' ? 'Translating your question' : chatPhase === 'documents' ? 'Searching uploaded documents' : chatPhase === 'database' ? 'Checking the database' : chatPhase === 'generating' ? 'Preparing your answer' : 'Working…'}</strong>
+          <div className="chat-thinking"><strong>Thinking</strong><span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span></div>
+          {/* <div className="chat-phase-label">{chatPhase === 'translating' ? 'Translating your question' : chatPhase === 'documents' ? 'Searching uploaded documents' : chatPhase === 'database' ? 'Checking the database' : chatPhase === 'generating' ? 'Preparing your answer' : 'Working…'}</div>
           <div className="chat-progress-steps">
             <span className={chatPhase === 'documents' ? 'active' : 'done'}>Documents</span>
             <span className={chatPhase === 'database' ? 'active' : ['generating', 'complete'].includes(chatPhase) ? 'done' : ''}>Database</span>
             <span className={chatPhase === 'generating' ? 'active' : chatPhase === 'complete' ? 'done' : ''}>Answer</span>
-          </div>
+          </div> */}
         </div>
       </div>}
     </section>
