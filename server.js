@@ -161,6 +161,23 @@ async function askModel(prompt, format, maxCompletionTokens = 800) {
   const data = await response.json();
   return data.choices?.[0]?.message?.content || '';
 }
+let francDetectorPromise;
+async function detectWithFranc(text) {
+  const input = String(text || '').trim();
+  if (input.length < 10) return 'und';
+  try {
+    if (!francDetectorPromise) francDetectorPromise = import('franc').then(module => module.franc);
+    const franc = await francDetectorPromise;
+    return franc(input, { minLength: 10 });
+  } catch (err) {
+    francDetectorPromise = null;
+    console.warn('Statistical language detection unavailable:', err.message);
+    return 'und';
+  }
+}
+function languageFromFranc(code) {
+  return ({ tam: 'Tamil', eng: 'English', hin: 'Hindi' })[code] || '';
+}
 function normalizeAnswer(value) {
   return String(value || '')
     .replace(/<br\s*\/?\s*>/gi, '\n')
@@ -333,7 +350,7 @@ app.post('/api/audio/transcribe', (req, res, next) => {
     let transcript = String(data.text || '').trim();
     // Do not trust Whisper's language label on short or noisy clips. Voice input
     // supports Tamil and English, so classify only those two languages.
-    const responseLanguage = await detectVoiceLanguage(transcript);
+    const responseLanguage = await detectVoiceLanguage(transcript, data.language);
 
     // Whisper sometimes recognizes Tamil words but writes them in Latin letters.
     // Re-run those clips with Tamil selected so the transcript and downstream search
@@ -567,7 +584,7 @@ app.get('/api/chat/progress/:id', (req, res) => {
   if (!job) return res.status(404).json({ error: 'Chat progress not found.' });
   res.json({ phase: job.phase });
 });
-async function detectVoiceLanguage(transcript) {
+async function detectVoiceLanguage(transcript, transcriptionLanguageHint = '') {
   if (/[\u0B80-\u0BFF]/u.test(transcript)) return 'Tamil';
   const normalized = transcript.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const tamilHints = [
@@ -580,10 +597,12 @@ async function detectVoiceLanguage(transcript) {
   ];
   if (tamilHints.filter(pattern => pattern.test(normalized)).length >= 2) return 'Tamil';
   if (!/[a-z]/i.test(transcript)) return 'English';
+  const francCode = await detectWithFranc(transcript);
+  if (francCode === 'tam') return 'Tamil';
 
   try {
     const raw = await askModel(
-      `Classify the language actually spoken in this voice transcript. This application supports Tamil and English only. Return Tamil if the speaker is speaking Tamil, including code-switched Tamil-English or Tamil badly rendered by speech recognition. Return English only if the speaker is speaking English. Do not classify by the transcription service's spelling alone. Tamil may be romanized or garbled; for example, "Enakka yathnay nártkel leave ulladu" is Tamil, and "Nýrúnin þýrkki, jafðalafu kallan, úlluðu" is a known misrecognition of Tamil speech. Return only JSON: {"language":"Tamil"} or {"language":"English"}.\nTRANSCRIPT: ${transcript}`,
+      `Classify the language actually spoken in this voice transcript. This application supports Tamil and English only. Return Tamil for Tamil speech, including code-switched Tamil-English or Tamil rendered with inaccurate Latin spellings; return English only for English speech. Do not trust the speech recognizer or statistical detector by itself. Tamil may be romanized or garbled; for example, "Enakka yathnay nártkel leave ulladu" and "Nirovandudthin kadan, yawalavu" are Tamil speech. The statistical detector returned "${francCode}" and the speech recognizer reported "${transcriptionLanguageHint || 'unknown'}"; either may be wrong. Return only JSON: {"language":"Tamil"} or {"language":"English"}.\nTRANSCRIPT: ${transcript}`,
       { type: 'object', properties: { language: { type: 'string', enum: ['Tamil', 'English'] } }, required: ['language'] },
       80
     );
@@ -592,7 +611,8 @@ async function detectVoiceLanguage(transcript) {
   } catch (err) {
     console.warn('Voice language detection unavailable:', err.message);
   }
-  return 'English';
+  if (/^(?:ta|tam|tamil)$/i.test(String(transcriptionLanguageHint || ''))) return 'Tamil';
+  return languageFromFranc(francCode) || 'English';
 }
 
 async function detectResponseLanguage(question, languageHint) {
@@ -610,14 +630,15 @@ async function detectResponseLanguage(question, languageHint) {
   ];
   const tamilHintCount = tamilTransliterationHints.filter(pattern => pattern.test(normalizedQuestion)).length;
   if (tamilHintCount >= 2) return 'Tamil';
-  const romanizedHindiTamil = /\b(?:enna|epdi|eppadi|irukku|illa|illai|solunga|venum|enna|kaise|kya|kyun|kyu|hai|hain|nahi|nahin|mujhe|mera|meri|batao|bataiye|karo|karna)\b/i.test(question);
-  // Voice transcription metadata can incorrectly label romanized Tamil as English.
-  // Ask the language classifier to inspect every Latin-script voice transcript.
-  const shouldAskModel = /[a-z]/i.test(question) && (Boolean(languageHint) || tamilHintCount > 0 || romanizedHindiTamil);
+  const francCode = await detectWithFranc(question);
+  const francLanguage = languageFromFranc(francCode);
+  if (francLanguage === 'Tamil' || francLanguage === 'Hindi') return francLanguage;
+  // Latin-script Tamil can be misclassified by statistical language detection.
+  const shouldAskModel = /[a-z]/i.test(question) && question.trim().length >= 4;
   if (shouldAskModel) {
     try {
       const raw = await askModel(
-        `Identify the language the user is asking in. Recognize Tamil and Hindi written either in their native scripts or phonetically with Latin letters, including very inaccurate speech-recognition spellings and mixed-language speech. For example, "Enakka yathnay nártkel leave ulladu" is Tamil ("How many leave days do I have?"). If a voice transcript looks like unrelated accented Latin text, consider whether it is a badly recognized Tamil or Hindi utterance instead of trusting the spelling. Other Tamil examples include "enakku", "enna", "epdi", "eppadi", "irukku", and "solunga"; Hindi examples include "kaise", "kya", "hai", and "batao". The audio path is asking for response-language detection; a speech transcription service guessed ${language || 'no language'}, which may be wrong. Classify the actual spoken words. If it is mainly English, choose English. Return only JSON: {"language":"Tamil"}, {"language":"Hindi"}, or {"language":"English"}. Do not answer or translate the question.\nQUESTION: ${question}`,
+        `Identify the language the user is asking in. Recognize Tamil and Hindi written in native scripts or phonetically with Latin letters, including inaccurate speech-recognition spellings and mixed-language speech. "Enakka yathnay nártkel leave ulladu" and "Nirovandudthin kadan, yawalavu" are Tamil; "enakku", "enna", "epdi", "eppadi", "irukku", and "solunga" are common Tamil transliterations. Hindi examples include "kaise", "kya", "hai", and "batao". The statistical detector returned "${francCode}" and voice metadata guessed "${language || 'none'}"; these can be wrong, especially for transliterated Tamil. Classify the actual language, not the script or spelling alone. If the user mainly speaks English, choose English. Return only JSON: {"language":"Tamil"}, {"language":"Hindi"}, or {"language":"English"}. Do not answer or translate.\nQUESTION: ${question}`,
         { type: 'object', properties: { language: { type: 'string', enum: ['Tamil', 'Hindi', 'English'] } }, required: ['language'] },
         80
       );
@@ -628,7 +649,7 @@ async function detectResponseLanguage(question, languageHint) {
       console.warn('Question language detection unavailable:', err.message);
     }
   }
-  return 'English';
+  return francLanguage || 'English';
 }
 
 function compactRowsForPrompt(rows, maxRows = 20, maxChars = 4500) {
@@ -724,7 +745,7 @@ app.post('/api/chat', async (req, res) => {
         const schemaText = relevantSchema.slice(0, 120).map(c => `[${c.TABLE_SCHEMA}].[${c.TABLE_NAME}].[${c.COLUMN_NAME}] (${c.DATA_TYPE})`).join('\n');
         let queryError = '';
         for (let attempt = 0; attempt < 2; attempt++) {
-          const sqlPrompt = `You answer the user's database question by writing exactly one SQL Server SELECT query. Return only JSON with a string property sql. The value must start with SELECT, with no Markdown or explanation. Use only these available columns. Use the user's meaning to select the right fields and filters; do not require the user to name tables. Never modify data. Use TOP (100), maximum 500 rows. Do not use comments or semicolons. For date-wise counts, group by CONVERT(date, the date/logdate column), return date and COUNT_BIG(*), ordered by date. If the schema cannot answer the request, return {"sql":""}.\nQUESTION: ${searchQuestion}\nAVAILABLE SCHEMA:\n${schemaText}${queryError ? `\nPREVIOUS QUERY ERROR: ${queryError}\nRevise the query to fix this error.` : ''}`;
+          const sqlPrompt = `You answer the user's database question by writing exactly one SQL Server SELECT query. Understand the user's original question in Tamil or English; the English search translation is context only. Return only JSON with a string property sql. The value must start with SELECT, with no Markdown or explanation. Use only these available columns. Use the user's meaning to select the right fields and filters; do not require the user to name tables. Never modify data. Use TOP (100), maximum 500 rows. Do not use comments or semicolons. For date-wise counts, group by CONVERT(date, the date/logdate column), return date and COUNT_BIG(*), ordered by date. If the schema cannot answer the request, return {"sql":""}.\nORIGINAL QUESTION: ${displayQuestion}\nENGLISH SEARCH TRANSLATION: ${searchQuestion}\nAVAILABLE SCHEMA:\n${schemaText}${queryError ? `\nPREVIOUS QUERY ERROR: ${queryError}\nRevise the query to fix this error.` : ''}`;
           const generated = await askModel(sqlPrompt, { type: 'object', properties: { sql: { type: 'string' } }, required: ['sql'] }, 350);
           const candidate = extractSql(generated);
           if (!candidate) break;
@@ -769,7 +790,10 @@ app.post('/api/chat', async (req, res) => {
 ${documentText || '(No relevant excerpts found.)'}
 DATABASE ROWS (${rows.length} total, ${compactRows.length} shown):
 ${JSON.stringify(compactRows)}`;
-    const summaryPrompt = `Answer using only the context below. Don't invent details. If the answer is missing, say "Information not found in the documents." in English, or give the equivalent in ${responseLanguage}. Mention a source filename when available. Reply in ${responseLanguage}; keep it clear and concise.
+    const languageInstruction = responseLanguage === 'Tamil'
+      ? 'Understand the original Tamil question. Answer in natural Tamil without translating unnecessarily. Keep technical terms, table names, and identifiers in English where appropriate.'
+      : `Answer in ${responseLanguage}; keep it clear and concise.`;
+    const summaryPrompt = `Answer using only the context below. Don't invent details. If the answer is missing, say "Information not found in the documents." in English, or give the equivalent in ${responseLanguage}. Mention a source filename when available. ${languageInstruction}
 
 Context:
 ${context}
