@@ -41,9 +41,7 @@ export default function UploadPage({ vectorHealth, role }) {
 
   useEffect(() => { loadDocuments(); }, []);
 
-  const visibleDocuments = role === 'management'
-    ? documents.filter(document => document.approved)
-    : documents;
+  const visibleDocuments = documents;
 
   async function deleteDocument(document) {
     if (!window.confirm(`Delete "${document.name}" and its ${document.chunks} searchable chunks?`)) return;
@@ -201,7 +199,7 @@ export default function UploadPage({ vectorHealth, role }) {
         <button type="button" className="documents-refresh" onClick={loadDocuments} disabled={documentsLoading}>{documentsLoading ? 'Refreshing…' : 'Refresh'}</button>
       </div>
       {documentsError && <div className="documents-error" role="status">{documentsError}</div>}
-      {documentsLoading ? <p className="documents-empty">Loading documents…</p> : visibleDocuments.length === 0 ? <p className="documents-empty">{role === 'management' && documents.length ? 'No approved documents yet.' : 'No uploaded documents yet.'}</p> : <div className="documents-list">
+      {documentsLoading ? <p className="documents-empty">Loading documents…</p> : visibleDocuments.length === 0 ? <p className="documents-empty">No uploaded documents yet.</p> : <div className="documents-list">
         {visibleDocuments.map(document => <div className="document-item" key={document.fileId}>
           <div className="document-info"><strong title={document.name}>{document.name}</strong><span>{document.chunks} searchable {document.chunks === 1 ? 'chunk' : 'chunks'}{document.uploadedAt ? ` · ${new Date(document.uploadedAt).toLocaleDateString()}` : ''}</span><span>Document access: {document.accessRole === 'management' ? 'Management only' : 'All roles'}</span><span className="document-expiry">Expiration date: {document.expiresAt ? new Date(document.expiresAt).toLocaleDateString() : 'No expiration'}</span></div>
           <span className={`approval-status${document.approved ? ' approved' : ''}`}>{document.approved ? 'Approved' : 'Pending approval'}</span>

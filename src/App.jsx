@@ -109,11 +109,15 @@ export default function App() {
 
   function signIn(nextRole) {
     sessionStorage.setItem('document-search-role', nextRole);
+    setMessages([]);
+    setQuestion('');
     setRole(nextRole);
   }
 
   function signOut() {
     sessionStorage.removeItem('document-search-role');
+    setMessages([]);
+    setQuestion('');
     setRole(null);
     setPage('chat');
   }
