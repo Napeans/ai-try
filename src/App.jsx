@@ -223,7 +223,7 @@ export default function App() {
     }, 450);
     try {
       const response = await fetch('/api/chat', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message, jobId, detectedLanguage })
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message, jobId, detectedLanguage, role })
       });
       const data = await response.json().catch(() => ({
         error: `The chat server returned an unreadable response (HTTP ${response.status}). Please retry.`

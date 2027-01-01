@@ -11,6 +11,7 @@ function formatSize(bytes) {
 export default function UploadPage({ vectorHealth, role }) {
   const [files, setFiles] = useState([]);
   const [expiresOn, setExpiresOn] = useState('');
+  const [accessRole, setAccessRole] = useState('all');
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [result, setResult] = useState(null);
@@ -28,7 +29,7 @@ export default function UploadPage({ vectorHealth, role }) {
     setDocumentsError('');
     try {
       const response = await fetch('/api/documents');
-      const data = await response.json();
+      const data = await response.json().catch(() => ({ error: 'Could not load uploaded documents.' }));
       if (!response.ok) throw new Error(data.error || 'Could not load uploaded documents.');
       setDocuments(data.documents || []);
     } catch (err) {
@@ -39,6 +40,10 @@ export default function UploadPage({ vectorHealth, role }) {
   }
 
   useEffect(() => { loadDocuments(); }, []);
+
+  const visibleDocuments = role === 'management'
+    ? documents.filter(document => document.approved)
+    : documents;
 
   async function deleteDocument(document) {
     if (!window.confirm(`Delete "${document.name}" and its ${document.chunks} searchable chunks?`)) return;
@@ -65,7 +70,7 @@ export default function UploadPage({ vectorHealth, role }) {
         headers: { 'content-type': 'application/json', 'x-user-role': role },
         body: JSON.stringify({ approved })
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({ error: `Approval request failed (HTTP ${response.status}). Restart the app server if this API route was just added.` }));
       if (!response.ok) throw new Error(data.error || 'Could not update document approval.');
       setDocuments(current => current.map(item => item.fileId === document.fileId ? { ...item, approved } : item));
     } catch (err) {
@@ -85,6 +90,7 @@ export default function UploadPage({ vectorHealth, role }) {
     const formData = new FormData();
     files.forEach(file => formData.append('files', file));
     if (expiresOn) formData.append('expiresOn', expiresOn);
+    formData.append('accessRole', accessRole);
     const jobId = crypto.randomUUID();
     setBusy(true);
     setProgress({ percent: 0, phase: 'uploading' });
@@ -134,7 +140,7 @@ export default function UploadPage({ vectorHealth, role }) {
       if (ok) {
         setDocuments(current => {
           const updated = new Map(current.map(document => [document.fileId, document]));
-          for (const file of data.files || []) updated.set(file.id, { fileId: file.id, name: file.name, chunks: file.chunks, uploadedAt: data.uploadedAt, expiresAt: data.expiresAt, approved: false });
+          for (const file of data.files || []) updated.set(file.id, { fileId: file.id, name: file.name, chunks: file.chunks, uploadedAt: data.uploadedAt, expiresAt: data.expiresAt, accessRole, approved: false });
           return [...updated.values()].sort((a, b) => String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || '')));
         });
         setFiles([]);
@@ -169,6 +175,7 @@ export default function UploadPage({ vectorHealth, role }) {
       </label>
 
       <label className="expiry-field" htmlFor="document-expires-on"><span><strong>Expiration date</strong><small>Optional. After this date, the document will be excluded from chat results.</small></span><input id="document-expires-on" type="date" min={new Date().toISOString().slice(0, 10)} value={expiresOn} onChange={event => setExpiresOn(event.target.value)} /></label>
+      <label className="expiry-field" htmlFor="document-access"><span><strong>Document access</strong><small>Choose who can get answers from this document.</small></span><select id="document-access" value={accessRole} onChange={event => setAccessRole(event.target.value)}><option value="all">All roles</option><option value="management">Management only</option></select></label>
 
       {files.length > 0 && <div className="file-list" aria-live="polite">
         {files.map((file, index) => <div className="file-row" key={`${file.name}-${file.lastModified}-${index}`}><span className="file-type">{file.name.split('.').pop().toUpperCase()}</span><span className="file-name" title={file.name}>{file.name}</span><span className="file-size">{formatSize(file.size)}</span></div>)}
@@ -194,9 +201,9 @@ export default function UploadPage({ vectorHealth, role }) {
         <button type="button" className="documents-refresh" onClick={loadDocuments} disabled={documentsLoading}>{documentsLoading ? 'Refreshing…' : 'Refresh'}</button>
       </div>
       {documentsError && <div className="documents-error" role="status">{documentsError}</div>}
-      {documentsLoading ? <p className="documents-empty">Loading documents…</p> : documents.length === 0 ? <p className="documents-empty">No uploaded documents yet.</p> : <div className="documents-list">
-        {documents.map(document => <div className="document-item" key={document.fileId}>
-          <div className="document-info"><strong title={document.name}>{document.name}</strong><span>{document.chunks} searchable {document.chunks === 1 ? 'chunk' : 'chunks'}{document.uploadedAt ? ` · ${new Date(document.uploadedAt).toLocaleDateString()}` : ''}</span><span className="document-expiry">Expiration date: {document.expiresAt ? new Date(document.expiresAt).toLocaleDateString() : 'No expiration'}</span></div>
+      {documentsLoading ? <p className="documents-empty">Loading documents…</p> : visibleDocuments.length === 0 ? <p className="documents-empty">{role === 'management' && documents.length ? 'No approved documents yet.' : 'No uploaded documents yet.'}</p> : <div className="documents-list">
+        {visibleDocuments.map(document => <div className="document-item" key={document.fileId}>
+          <div className="document-info"><strong title={document.name}>{document.name}</strong><span>{document.chunks} searchable {document.chunks === 1 ? 'chunk' : 'chunks'}{document.uploadedAt ? ` · ${new Date(document.uploadedAt).toLocaleDateString()}` : ''}</span><span>Document access: {document.accessRole === 'management' ? 'Management only' : 'All roles'}</span><span className="document-expiry">Expiration date: {document.expiresAt ? new Date(document.expiresAt).toLocaleDateString() : 'No expiration'}</span></div>
           <span className={`approval-status${document.approved ? ' approved' : ''}`}>{document.approved ? 'Approved' : 'Pending approval'}</span>
           {role === 'admin' && <button type="button" className={`document-approve${document.approved ? ' revoke' : ''}`} onClick={() => setDocumentApproval(document, !document.approved)} disabled={Boolean(approvalId) || busy}>{approvalId === document.fileId ? 'Saving…' : document.approved ? 'Revoke' : 'Approve'}</button>}
           <button type="button" className="document-delete" onClick={() => deleteDocument(document)} disabled={Boolean(deletingId) || busy}>{deletingId === document.fileId ? 'Deleting…' : 'Delete'}</button>

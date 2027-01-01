@@ -379,6 +379,7 @@ app.post('/api/documents/upload', (req, res, next) => {
         chunkIndex: index,
         uploadedAt,
         approved: false,
+        accessRole: req.body?.accessRole === 'management' ? 'management' : 'all',
         ...(expiresAt ? { expiresAt } : {})
       }));
     }
@@ -427,7 +428,7 @@ app.get('/api/documents', async (_req, res) => {
     do {
       const page = await pineconeData(namespacePath, {
         filter: { fileId: { $exists: true } },
-        include_fields: ['fileId', 'filename', 'chunkIndex', 'uploadedAt', 'expiresAt', 'approved'],
+        include_fields: ['fileId', 'filename', 'chunkIndex', 'uploadedAt', 'expiresAt', 'approved', 'accessRole'],
         limit: 1000,
         ...(paginationToken ? { pagination_token: paginationToken } : {})
       });
@@ -444,11 +445,13 @@ app.get('/api/documents', async (_req, res) => {
         chunks: 0,
         uploadedAt: chunk.uploadedAt || null,
         expiresAt: chunk.expiresAt || null,
+        accessRole: chunk.accessRole === 'management' ? 'management' : 'all',
         approved: chunk.approved === true
       };
       file.chunks += 1;
       if (chunk.uploadedAt && (!file.uploadedAt || chunk.uploadedAt < file.uploadedAt)) file.uploadedAt = chunk.uploadedAt;
       if (chunk.expiresAt) file.expiresAt = chunk.expiresAt;
+      if (chunk.accessRole === 'management') file.accessRole = 'management';
       if (chunk.approved !== true) file.approved = false;
       byFile.set(chunk.fileId, file);
     }
@@ -521,6 +524,7 @@ async function detectResponseLanguage(question, languageHint) {
 }
 app.post('/api/chat', async (req, res) => {
   const question = String(req.body?.message || '').trim();
+  const userRole = ['admin', 'management', 'user'].includes(req.body?.role) ? req.body.role : 'user';
   if (!question || question.length > 2000) return res.status(400).json({ error: 'Enter a question (up to 2,000 characters).' });
   const responseLanguage = await detectResponseLanguage(question, req.body?.detectedLanguage);
   const jobId = String(req.body?.jobId || '');
@@ -544,15 +548,26 @@ app.post('/api/chat', async (req, res) => {
     const results = await Promise.all(queryTexts.map(query => pineconeData(namespacePath, {
       top_k: 8,
       score_by: [{ type: 'embed', fields: ['chunk_text'], query }],
-      include_fields: ['chunk_text', 'filename', 'fileId', 'chunkIndex', 'uploadedAt', 'expiresAt', 'approved']
+      include_fields: ['chunk_text', 'filename', 'fileId', 'chunkIndex', 'uploadedAt', 'expiresAt', 'approved', 'accessRole']
     })));
     const uniqueSources = new Map();
+    let hasUnauthorizedMatch = false;
     for (const match of results.flatMap(result => result.matches || [])) {
       const content = String(match.chunk_text || '').trim();
       const expiryTime = match.expiresAt ? Date.parse(match.expiresAt) : Infinity;
-      if (content && match.approved === true && expiryTime > Date.now() && !uniqueSources.has(content)) uniqueSources.set(content, { filename: match.filename || 'uploaded document', text: content });
+      if (!content || match.approved !== true || expiryTime <= Date.now()) continue;
+      if (match.accessRole === 'management' && userRole !== 'management') {
+        hasUnauthorizedMatch = true;
+        continue;
+      }
+      if (!uniqueSources.has(content)) uniqueSources.set(content, { filename: match.filename || 'uploaded document', text: content });
     }
     documentSources = [...uniqueSources.values()];
+    if (hasUnauthorizedMatch) {
+      chatJob.phase = 'complete';
+      setTimeout(() => chatJobs.delete(jobId), 60000).unref();
+      return res.status(403).json({ error: 'Unauthorized: this document is available to management only.' });
+    }
   } catch (err) {
     if (!/not found|does not exist|404/i.test(err.message || '')) console.warn('Document search unavailable:', err.message);
   }
