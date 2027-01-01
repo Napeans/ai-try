@@ -135,7 +135,7 @@ const pool = async () => {
   if (previous) previous.then(oldPool => setTimeout(() => oldPool.close().catch(() => {}), 30000)).catch(() => {});
   return promise;
 };
-async function askModel(prompt, format) {
+async function askModel(prompt, format, maxCompletionTokens = 800) {
   if (!groqApiKey) throw new Error('Set GROQ_API_KEY in .env to use Groq.');
   const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
@@ -143,11 +143,18 @@ async function askModel(prompt, format) {
     body: JSON.stringify({
       model: groqModel,
       messages: [{ role: 'user', content: prompt }],
+      max_completion_tokens: maxCompletionTokens,
       ...(format ? { response_format: { type: 'json_object' } } : {})
     }),
     signal: AbortSignal.timeout(aiTimeoutMs)
   });
   if (!response.ok) {
+    if (response.status === 429) {
+      const retryAfter = response.headers.get('retry-after');
+      const error = new Error(`Groq rate limit reached. Please wait ${retryAfter ? `${retryAfter} seconds` : 'a few seconds'} and retry.`);
+      error.status = 429;
+      throw error;
+    }
     const detail = (await response.text()).slice(0, 500);
     throw new Error(`Groq returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
   }
@@ -165,7 +172,8 @@ function normalizeAnswer(value) {
 async function translateQuestionToEnglish(question, language) {
   const raw = await askModel(
     `Translate this ${language} search question into concise English. Preserve names, dates, identifiers, and the user's intent. Do not answer it. Return JSON only: {"english":"..."}.\nQUESTION: ${question}`,
-    { type: 'object', properties: { english: { type: 'string' } }, required: ['english'] }
+    { type: 'object', properties: { english: { type: 'string' } }, required: ['english'] },
+    200
   );
   try {
     const translated = JSON.parse(raw).english;
@@ -240,18 +248,20 @@ async function getRelevantSchema(searchQuestion, schema) {
   const named = catalog.filter(t => loweredQuestion.includes(t.table.toLowerCase()));
   if (named.length) return schema.filter(c => named.some(t => t.schema === c.TABLE_SCHEMA && t.table === c.TABLE_NAME));
 
-  const tableList = catalog.map(t => t.catalog).join('\n');
+  const ranked = rankTablesByWords(searchQuestion, catalog);
+  if (ranked.length) return schema.filter(c => ranked.some(t => t.schema === c.TABLE_SCHEMA && t.table === c.TABLE_NAME));
+
+  const tableList = catalog.map(t => `${t.schema}.${t.table}: ${t.columns.slice(0, 12).join(', ')}`).join('\n').slice(0, 10000);
   const prompt = `Choose up to 3 SQL Server tables that best contain the information requested. Return only JSON: {"tables":["schema.table"]}. Use exact names from the catalog. If unsure, choose the closest tables based on their columns.\nQUESTION: ${searchQuestion}\nTABLES:\n${tableList}`;
   try {
-    const raw = await askModel(prompt, { type: 'object', properties: { tables: { type: 'array', items: { type: 'string' } } }, required: ['tables'] });
+    const raw = await askModel(prompt, { type: 'object', properties: { tables: { type: 'array', items: { type: 'string' } } }, required: ['tables'] }, 200);
     const parsed = JSON.parse(raw);
     const selected = catalog.filter(t => Array.isArray(parsed.tables) && parsed.tables.some(name => String(name).toLowerCase() === `${t.schema}.${t.table}`.toLowerCase() || String(name).toLowerCase() === t.table.toLowerCase()));
     if (selected.length) return schema.filter(c => selected.some(t => t.schema === c.TABLE_SCHEMA && t.table === c.TABLE_NAME));
   } catch (err) {
+    if (err.status === 429) throw err;
     console.warn('Table selection fallback:', err.message);
   }
-  const ranked = rankTablesByWords(searchQuestion, catalog);
-  if (ranked.length) return schema.filter(c => ranked.some(t => t.schema === c.TABLE_SCHEMA && t.table === c.TABLE_NAME));
   return schema;
 }
 function extractSql(responseText) {
@@ -505,28 +515,49 @@ async function detectResponseLanguage(question, languageHint) {
   const language = String(languageHint || '').toLowerCase();
   if (language.startsWith('ta') || language.includes('tamil') || /[\u0B80-\u0BFF]/u.test(question)) return 'Tamil';
   if (language.startsWith('hi') || language.includes('hindi') || /[\u0900-\u097F]/u.test(question)) return 'Hindi';
-  // Romanized Tamil and Hindi use Latin characters, so script checks alone
-  // incorrectly force them to English. Ask the language model to identify
-  // the language of the question without translating or answering it.
-  if (/[a-z]/i.test(question)) {
+  const romanizedHindiTamil = /\b(?:enna|epdi|eppadi|irukku|illa|illai|solunga|venum|enna|kaise|kya|kyun|kyu|hai|hain|nahi|nahin|mujhe|mera|meri|batao|bataiye|karo|karna)\b/i.test(question);
+  // Only call the model when Latin-script wording looks like romanized Hindi or Tamil.
+  if (romanizedHindiTamil && /[a-z]/i.test(question)) {
     try {
       const raw = await askModel(
         `Identify the language the user is asking in. Recognize Tamil and Hindi written either in their native scripts or phonetically with Latin letters (for example, "enna" / "epdi" for Tamil and "kaise" / "kya" for Hindi). If it is mainly English, choose English. Return only JSON: {"language":"Tamil"}, {"language":"Hindi"}, or {"language":"English"}. Do not answer or translate the question.\nQUESTION: ${question}`,
-        { type: 'object', properties: { language: { type: 'string', enum: ['Tamil', 'Hindi', 'English'] } }, required: ['language'] }
+        { type: 'object', properties: { language: { type: 'string', enum: ['Tamil', 'Hindi', 'English'] } }, required: ['language'] },
+        80
       );
       const detected = JSON.parse(raw).language;
       if (['Tamil', 'Hindi', 'English'].includes(detected)) return detected;
     } catch (err) {
+      if (err.status === 429) throw err;
       console.warn('Question language detection unavailable:', err.message);
     }
   }
   return 'English';
 }
+
+function compactRowsForPrompt(rows, maxRows = 20, maxChars = 4500) {
+  const compact = [];
+  for (const row of rows.slice(0, maxRows)) {
+    const item = Object.fromEntries(Object.entries(row).map(([key, value]) => [
+      key,
+      value instanceof Date ? value.toISOString() : typeof value === 'string' ? value.slice(0, 120) : value == null || typeof value === 'number' || typeof value === 'boolean' ? value : String(value).slice(0, 120)
+    ]));
+    if (JSON.stringify([...compact, item]).length > maxChars) break;
+    compact.push(item);
+  }
+  return compact;
+}
+
 app.post('/api/chat', async (req, res) => {
   const question = String(req.body?.message || '').trim();
   const userRole = ['admin', 'management', 'user'].includes(req.body?.role) ? req.body.role : 'user';
   if (!question || question.length > 2000) return res.status(400).json({ error: 'Enter a question (up to 2,000 characters).' });
-  const responseLanguage = await detectResponseLanguage(question, req.body?.detectedLanguage);
+  let responseLanguage;
+  try {
+    responseLanguage = await detectResponseLanguage(question, req.body?.detectedLanguage);
+  } catch (err) {
+    if (err.status === 429) return res.status(429).json({ error: err.message });
+    throw err;
+  }
   const jobId = String(req.body?.jobId || '');
   const chatJob = { phase: 'documents' };
   if (jobId) chatJobs.set(jobId, chatJob);
@@ -539,7 +570,14 @@ app.post('/api/chat', async (req, res) => {
   if (responseLanguage !== 'English') {
     chatJob.phase = 'translating';
     try { searchQuestion = await translateQuestionToEnglish(question, responseLanguage); }
-    catch (err) { console.warn('Question translation unavailable:', err.message); }
+    catch (err) {
+      if (err.status === 429) {
+        chatJob.phase = 'failed';
+        setTimeout(() => chatJobs.delete(jobId), 60000).unref();
+        return res.status(429).json({ error: err.message });
+      }
+      console.warn('Question translation unavailable:', err.message);
+    }
   }
 
   try {
@@ -561,9 +599,9 @@ app.post('/api/chat', async (req, res) => {
         hasUnauthorizedMatch = true;
         continue;
       }
-      if (!uniqueSources.has(content)) uniqueSources.set(content, { filename: match.filename || 'uploaded document', text: content });
+      if (!uniqueSources.has(content)) uniqueSources.set(content, { filename: match.filename || 'uploaded document', text: content, score: relevance });
     }
-    documentSources = [...uniqueSources.values()];
+    documentSources = [...uniqueSources.values()].sort((a, b) => b.score - a.score).slice(0, 4);
     if (hasUnauthorizedMatch) {
       chatJob.phase = 'complete';
       setTimeout(() => chatJobs.delete(jobId), 60000).unref();
@@ -587,11 +625,11 @@ app.post('/api/chat', async (req, res) => {
         rows = result.recordset;
       } else {
         const relevantSchema = await getRelevantSchema(searchQuestion, schema);
-        const schemaText = relevantSchema.map(c => `[${c.TABLE_SCHEMA}].[${c.TABLE_NAME}].[${c.COLUMN_NAME}] (${c.DATA_TYPE})`).join('\n');
+        const schemaText = relevantSchema.slice(0, 120).map(c => `[${c.TABLE_SCHEMA}].[${c.TABLE_NAME}].[${c.COLUMN_NAME}] (${c.DATA_TYPE})`).join('\n');
         let queryError = '';
         for (let attempt = 0; attempt < 2; attempt++) {
           const sqlPrompt = `You answer the user's database question by writing exactly one SQL Server SELECT query. Return only JSON with a string property sql. The value must start with SELECT, with no Markdown or explanation. Use only these available columns. Use the user's meaning to select the right fields and filters; do not require the user to name tables. Never modify data. Use TOP (100), maximum 500 rows. Do not use comments or semicolons. For date-wise counts, group by CONVERT(date, the date/logdate column), return date and COUNT_BIG(*), ordered by date. If the schema cannot answer the request, return {"sql":""}.\nQUESTION: ${searchQuestion}\nAVAILABLE SCHEMA:\n${schemaText}${queryError ? `\nPREVIOUS QUERY ERROR: ${queryError}\nRevise the query to fix this error.` : ''}`;
-          const generated = await askModel(sqlPrompt, { type: 'object', properties: { sql: { type: 'string' } }, required: ['sql'] });
+          const generated = await askModel(sqlPrompt, { type: 'object', properties: { sql: { type: 'string' } }, required: ['sql'] }, 350);
           const candidate = extractSql(generated);
           if (!candidate) break;
           try {
@@ -608,6 +646,11 @@ app.post('/api/chat', async (req, res) => {
       }
     } else sqlError = 'No tables were found in the database.';
   } catch (err) {
+    if (err.status === 429) {
+      chatJob.phase = 'failed';
+      setTimeout(() => chatJobs.delete(jobId), 60000).unref();
+      return res.status(429).json({ error: err.message });
+    }
     sqlError = err.name === 'AbortError' || err.name === 'TimeoutError' ? 'Groq took too long to respond.' : err.code === 'ECONNREFUSED' || err.code === 'ETIMEOUT' ? 'Could not connect to SQL Server.' : err.message || 'Database lookup failed.';
     console.warn('SQL lookup unavailable:', sqlError);
   }
@@ -621,23 +664,13 @@ app.post('/api/chat', async (req, res) => {
   }
 
   try {
-    const documentText = documentSources.map((source, index) => `[Document ${index + 1}: ${source.filename}]\n${source.text}`).join('\n\n');
+    const documentText = documentSources.map((source, index) => `[Document ${index + 1}: ${source.filename}]\n${source.text.slice(0, 1200)}`).join('\n\n');
+    const compactRows = compactRowsForPrompt(rows);
     const context = `UPLOADED DOCUMENT EXCERPTS:
 ${documentText || '(No relevant excerpts found.)'}
-DATABASE ROWS (${rows.length}):
-${JSON.stringify(rows.slice(0, 100))}`;
-    const summaryPrompt = `You are a document question-answering assistant.
-
-Rules:
-1. Answer only using the provided context.
-2. Do not use your general knowledge.
-3. Do not invent information.
-4. If the answer is not available in the context, say exactly: "Information not found in the documents."
-5. Give clear and structured answers.
-6. Include relevant numbers, dates and names.
-7. Mention the source document if available.
-8. Answer in ${responseLanguage}, except use the exact fallback phrase above when information is missing.
-9. For technical answers, use short headings and numbered steps. Put code in fenced blocks with the correct language tag; do not put code blocks inside tables.
+DATABASE ROWS (${rows.length} total, ${compactRows.length} shown):
+${JSON.stringify(compactRows)}`;
+    const summaryPrompt = `Answer using only the context below. Don't invent details. If the answer is missing, say exactly "Information not found in the documents." Mention a source filename when available. Reply in ${responseLanguage}; keep it clear and concise.
 
 Context:
 ${context}
@@ -646,7 +679,7 @@ Question:
 ${question}
 
 Answer:`;
-    const answer = await askModel(summaryPrompt);
+    const answer = await askModel(summaryPrompt, undefined, 800);
     chatJob.phase = 'complete';
     setTimeout(() => chatJobs.delete(jobId), 60000).unref();
     res.json({ answer: normalizeAnswer(answer) || 'I could not form an answer from the available sources.', rows: rows.slice(0, 100), sql: sqlStatement });
@@ -654,7 +687,7 @@ Answer:`;
     chatJob.phase = 'failed';
     setTimeout(() => chatJobs.delete(jobId), 60000).unref();
     console.error('Chat response failed:', err.message);
-    res.status(500).json({ error: err.message || 'Could not generate an answer.' });
+    res.status(err.status || 500).json({ error: err.message || 'Could not generate an answer.' });
   }
 });
 
